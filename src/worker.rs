@@ -2,6 +2,8 @@ use crate::backend::QueueBackend;
 use crate::backoff::Backoff;
 use crate::core::error::Result;
 use crate::job::Job;
+use std::time::Duration;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 pub struct Worker<B: QueueBackend> {
@@ -10,10 +12,11 @@ pub struct Worker<B: QueueBackend> {
     pub backend: B,
     pub max_retries: u32,
     pub dlq_name: String,
+    pub concurrency: usize,
     pub backoff: Option<Backoff>,
 }
 
-impl<B: QueueBackend> Worker<B> {
+impl<B: QueueBackend + Clone + 'static> Worker<B> {
     pub fn new(backend: B, queue: &str) -> Self {
         Worker {
             queue: queue.to_string(),
@@ -21,6 +24,7 @@ impl<B: QueueBackend> Worker<B> {
             backend,
             max_retries: 3,
             dlq_name: format!("{}-dlq", queue),
+            concurrency: 1,
             backoff: None,
         }
     }
@@ -35,6 +39,11 @@ impl<B: QueueBackend> Worker<B> {
         self
     }
 
+    pub fn with_concurrency(mut self, concurrency: usize) -> Self {
+        self.concurrency = concurrency;
+        self
+    }
+
     pub fn with_backoff(mut self, backoff: Backoff) -> Self {
         self.backoff = Some(backoff);
         self
@@ -42,11 +51,14 @@ impl<B: QueueBackend> Worker<B> {
 
     pub async fn process<F, Fut>(&self, handler: F) -> Result<()>
     where
-        F: Fn(Job) -> Fut,
-        Fut: std::future::Future<Output = Result<()>>,
+        F: Fn(Job) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<()>> + Send + 'static,
     {
         self.backend.ensure_group(&self.queue, &self.group).await?;
         let consumer = format!("worker-{}", Uuid::new_v4());
+
+        let semaphore = std::sync::Arc::new(Semaphore::new(self.concurrency));
+        let handler = std::sync::Arc::new(handler);
 
         loop {
             if let Some((msg_id, mut job)) = self
@@ -54,44 +66,72 @@ impl<B: QueueBackend> Worker<B> {
                 .fetch(self.queue.as_str(), self.group.as_str(), consumer.as_str())
                 .await?
             {
-                match handler(job.clone()).await {
-                    Ok(_) => {
-                        self.backend
-                            .ack(self.queue.as_str(), self.group.as_str(), msg_id.as_str())
-                            .await?;
-                        println!("✅ Job [{}] processed successfully", job.id);
-                    }
-                    Err(e) => {
-                        println!(
-                            "⚠️ Job failed (attempt {}/{}) -> {:?}",
-                            job.attempts, self.max_retries, e
-                        );
-                        job.increment_attempts();
-                        self.backend.ack(&self.queue, &self.group, &msg_id).await?;
+                let permit = semaphore.clone().acquire_owned().await.unwrap();
+                let backend = self.backend.clone();
+                let group = self.group.clone();
+                let queue = self.queue.clone();
+                let dlq_name = self.dlq_name.clone();
+                let handler = handler.clone();
+                let max_retries = self.max_retries;
+                let backoff = self.backoff.clone();
 
-                        if job.attempts > self.max_retries {
-                            self.backend
-                                .move_to_dlq(&self.dlq_name, job.clone())
-                                .await?;
-                            println!("💀 Job [{}] exceeded max retries, moving to DLQ", job.id);
-                        } else {
-                            if let Some(backoff) = &self.backoff {
-                                let delay = backoff.compute_delay(job.attempts);
-                                self.backend
-                                    .add_delayed(&self.queue, job.clone(), delay)
-                                    .await?;
-                                println!(
-                                    "🔄 Retrying job [{}] after {:?}, attempt {}",
-                                    job.id, delay, job.attempts
-                                );
+                let _ = tokio::spawn(async move {
+                    let _permit = permit;
+
+                    match handler(job.clone()).await {
+                        Ok(_) => {
+                            let _ = backend.ack(&queue, &group, &msg_id).await;
+                            println!("✅ Job [{}] processed successfully", job.id);
+                        }
+                        Err(e) => {
+                            println!(
+                                "⚠️ Job failed (attempt {}/{}) -> {:?}",
+                                job.attempts, max_retries, e
+                            );
+                            job.increment_attempts();
+                            let mut requeued = false;
+                            // let _ = backend.ack(&queue, &group, &msg_id).await;
+
+                            if job.attempts > max_retries {
+                                let _ = backend.move_to_dlq(&dlq_name, job.clone()).await;
+                                requeued = true;
+                                println!("💀 Job [{}] exceeded max retries, moving to DLQ", job.id);
                             } else {
-                                self.backend.add(&self.queue, job.clone()).await?;
-                                println!("🔄 Retrying job [{}], attempt {}", job.id, job.attempts);
+                                if let Some(backoff) = &backoff {
+                                    let delay = backoff.compute_delay(job.attempts);
+                                    if backend
+                                        .add_delayed(&queue, job.clone(), delay)
+                                        .await
+                                        .is_ok()
+                                    {
+                                        requeued = true;
+                                        println!(
+                                            "🔄 Retrying job [{}] after {:?}, attempt {}",
+                                            job.id, delay, job.attempts
+                                        );
+                                    }
+                                } else if backend.add(&queue, job.clone()).await.is_ok() {
+                                    requeued = true;
+                                    println!(
+                                        "🔄 Retrying job [{}], attempt {}",
+                                        job.id, job.attempts
+                                    );
+                                }
+                            }
+
+                            if requeued {
+                                let _ = backend.ack(&queue, &group, &msg_id).await;
+                            } else {
+                                println!(
+                                    "❗ Failed to requeue job [{}], keeping it pending",
+                                    job.id
+                                );
                             }
                         }
                     }
-                }
+                });
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 }
