@@ -3,6 +3,7 @@ use rs_rmq::{
 };
 use serde_json::json;
 use std::time::Duration;
+use tracing;
 use tracing_subscriber;
 
 #[tokio::main]
@@ -30,7 +31,7 @@ async fn main() -> anyhow::Result<()> {
     let worker = Worker::new(redis_backend.clone(), queue_name);
     worker
         .process(|job| async move {
-            println!("✅ Job processed successfully -> {:?}", job);
+            tracing::info!(job_id = %job.id, payload = ?job.payload, "Job processed successfully");
             Ok(())
         })
         .await?;

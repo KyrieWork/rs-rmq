@@ -1,5 +1,6 @@
 use rs_rmq::{Job, Queue, Worker, backend::redis::RedisBackend};
 use serde_json::json;
+use tracing;
 use tracing_subscriber;
 
 #[tokio::main]
@@ -19,12 +20,12 @@ async fn main() -> anyhow::Result<()> {
     worker
         .process(|job| async move {
             if job.attempts < 2 {
-                println!("Failing job attempt {} -> {:?}", job.attempts, job);
+                tracing::warn!(job_id = %job.id, attempt = job.attempts, "Simulating job failure");
                 Err(rs_rmq::core::error::QueueError::Other(
                     "Simulated failure".to_string(),
                 ))
             } else {
-                println!("✅ Success on attempt {} -> {:?}", job.attempts, job);
+                tracing::info!(job_id = %job.id, attempt = job.attempts, "Job completed successfully");
                 Ok(())
             }
         })

@@ -2,6 +2,7 @@ use crate::backend::QueueBackend;
 use crate::core::error::Result;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing;
 
 pub struct DelayedJobScheduler<B: QueueBackend + Send + Sync + 'static> {
     backend: Arc<B>,
@@ -22,7 +23,7 @@ impl<B: QueueBackend + Send + Sync + 'static> DelayedJobScheduler<B> {
         loop {
             let moved = self.backend.transfer_due_jobs(&self.queue).await?;
             if moved > 0 {
-                println!("⏰ Moved {} delayed jobs to queue [{}]", moved, self.queue);
+                tracing::info!(jobs_moved = moved, queue = %self.queue, "⏰ Moved delayed jobs to queue");
             }
             tokio::time::sleep(self.interval).await;
         }

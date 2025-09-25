@@ -4,6 +4,7 @@ use crate::core::error::Result;
 use crate::job::Job;
 use std::time::Duration;
 use tokio::sync::Semaphore;
+use tracing;
 use uuid::Uuid;
 
 pub struct Worker<B: QueueBackend> {
@@ -81,12 +82,15 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                     match handler(job.clone()).await {
                         Ok(_) => {
                             let _ = backend.ack(&queue, &group, &msg_id).await;
-                            println!("✅ Job [{}] processed successfully", job.id);
+                            tracing::info!(job_id = %job.id, "✅ Job processed successfully");
                         }
                         Err(e) => {
-                            println!(
-                                "⚠️ Job failed (attempt {}/{}) -> {:?}",
-                                job.attempts, max_retries, e
+                            tracing::warn!(
+                                job_id = %job.id,
+                                attempt = job.attempts,
+                                max_attempts = max_retries,
+                                error = ?e,
+                                "⚠️ Job failed, will retry"
                             );
                             job.increment_attempts();
                             let mut requeued = false;
@@ -95,7 +99,7 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                             if job.attempts > max_retries {
                                 let _ = backend.move_to_dlq(&dlq_name, job.clone()).await;
                                 requeued = true;
-                                println!("💀 Job [{}] exceeded max retries, moving to DLQ", job.id);
+                                tracing::error!(job_id = %job.id, max_attempts = max_retries, dlq = %dlq_name, "💀 Job exceeded max retries, moved to DLQ");
                             } else {
                                 if let Some(backoff) = &backoff {
                                     let delay = backoff.compute_delay(job.attempts);
@@ -105,16 +109,19 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                                         .is_ok()
                                     {
                                         requeued = true;
-                                        println!(
-                                            "🔄 Retrying job [{}] after {:?}, attempt {}",
-                                            job.id, delay, job.attempts
+                                        tracing::info!(
+                                            job_id = %job.id,
+                                            retry_delay = ?delay,
+                                            attempt = job.attempts,
+                                            "🔄 Job scheduled for retry with backoff delay"
                                         );
                                     }
                                 } else if backend.add(&queue, job.clone()).await.is_ok() {
                                     requeued = true;
-                                    println!(
-                                        "🔄 Retrying job [{}], attempt {}",
-                                        job.id, job.attempts
+                                    tracing::info!(
+                                        job_id = %job.id,
+                                        attempt = job.attempts,
+                                        "🔄 Job scheduled for immediate retry"
                                     );
                                 }
                             }
@@ -122,9 +129,10 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                             if requeued {
                                 let _ = backend.ack(&queue, &group, &msg_id).await;
                             } else {
-                                println!(
-                                    "❗ Failed to requeue job [{}], keeping it pending",
-                                    job.id
+                                tracing::error!(
+                                    job_id = %job.id,
+                                    attempt = job.attempts,
+                                    "❌ Failed to requeue job, keeping it pending"
                                 );
                             }
                         }

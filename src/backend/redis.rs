@@ -4,6 +4,7 @@ use crate::backend::QueueBackend;
 use crate::core::error::Result;
 use crate::job::Job;
 use async_trait::async_trait;
+use tracing;
 
 #[derive(Clone)]
 pub struct RedisBackend {
@@ -154,7 +155,7 @@ impl QueueBackend for RedisBackend {
 
         for job_str in &jobs {
             let job: Job = serde_json::from_str(job_str)?;
-            println!("⏏️ Job [{}] transferred to queue [{}]", job.id, queue);
+            tracing::info!(job_id = %job.id, target_queue = %queue, "⏏️ Job transferred to queue");
             self.add(queue, job).await?;
         }
 
