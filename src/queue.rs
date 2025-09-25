@@ -1,22 +1,30 @@
-use crate::backend::{QueueBackend, redis::RedisBackend};
+use crate::backend::QueueBackend;
 use crate::core::error::Result;
-use crate::job::Job;
+use crate::job::{Job, JobOptions};
 
-pub struct Queue {
+pub struct Queue<B: QueueBackend + Send + Sync + 'static> {
     pub name: String,
-    backend: RedisBackend,
+    backend: B,
 }
 
-impl Queue {
-    pub fn new(_redis_url: &str, name: &str) -> Self {
+impl<B: QueueBackend + Send + Sync + 'static> Queue<B> {
+    pub fn new(backend: B, name: &str) -> Self {
         Queue {
             name: name.to_string(),
-            backend: RedisBackend::new(_redis_url),
+            backend,
         }
     }
 
     pub async fn add(&self, job: Job) -> Result<()> {
         self.backend.add(self.name.as_str(), job).await?;
         Ok(())
+    }
+
+    pub async fn add_with_options(&self, job: Job, options: JobOptions) -> Result<()> {
+        if let Some(delay) = options.delay {
+            self.backend.add_delayed(&self.name, job, delay).await
+        } else {
+            self.backend.add(&self.name, job).await
+        }
     }
 }

@@ -1,4 +1,5 @@
 use crate::backend::QueueBackend;
+use crate::backoff::Backoff;
 use crate::core::error::Result;
 use crate::job::Job;
 use uuid::Uuid;
@@ -9,6 +10,7 @@ pub struct Worker<B: QueueBackend> {
     pub backend: B,
     pub max_retries: u32,
     pub dlq_name: String,
+    pub backoff: Option<Backoff>,
 }
 
 impl<B: QueueBackend> Worker<B> {
@@ -19,6 +21,7 @@ impl<B: QueueBackend> Worker<B> {
             backend,
             max_retries: 3,
             dlq_name: format!("{}-dlq", queue),
+            backoff: None,
         }
     }
 
@@ -29,6 +32,11 @@ impl<B: QueueBackend> Worker<B> {
 
     pub fn with_dlq(mut self, dlq: &str) -> Self {
         self.dlq_name = dlq.to_string();
+        self
+    }
+
+    pub fn with_backoff(mut self, backoff: Backoff) -> Self {
+        self.backoff = Some(backoff);
         self
     }
 
@@ -51,22 +59,35 @@ impl<B: QueueBackend> Worker<B> {
                         self.backend
                             .ack(self.queue.as_str(), self.group.as_str(), msg_id.as_str())
                             .await?;
-                        println!("✅ Job {} processed successfully", job.id);
+                        println!("✅ Job [{}] processed successfully", job.id);
                     }
                     Err(e) => {
                         println!(
                             "⚠️ Job failed (attempt {}/{}) -> {:?}",
                             job.attempts, self.max_retries, e
                         );
-                        if job.attempts >= self.max_retries {
-                            self.backend.ack(&self.queue, &self.group, &msg_id).await?;
-                            self.backend.move_to_dlq(&self.dlq_name, job.clone()).await?;
-                            println!("❌ Job moved to DLQ: {:?}", job.id);
+                        job.increment_attempts();
+                        self.backend.ack(&self.queue, &self.group, &msg_id).await?;
+
+                        if job.attempts > self.max_retries {
+                            self.backend
+                                .move_to_dlq(&self.dlq_name, job.clone())
+                                .await?;
+                            println!("💀 Job [{}] exceeded max retries, moving to DLQ", job.id);
                         } else {
-                            self.backend.ack(&self.queue, &self.group, &msg_id).await?;
-                            job.increment_attempts();
-                            self.backend.add(&self.queue, job.clone()).await?;
-                            println!("🔄 Retrying job {}, attempt {}", job.id, job.attempts);
+                            if let Some(backoff) = &self.backoff {
+                                let delay = backoff.compute_delay(job.attempts);
+                                self.backend
+                                    .add_delayed(&self.queue, job.clone(), delay)
+                                    .await?;
+                                println!(
+                                    "🔄 Retrying job [{}] after {:?}, attempt {}",
+                                    job.id, delay, job.attempts
+                                );
+                            } else {
+                                self.backend.add(&self.queue, job.clone()).await?;
+                                println!("🔄 Retrying job [{}], attempt {}", job.id, job.attempts);
+                            }
                         }
                     }
                 }

@@ -1,8 +1,11 @@
+use std::time::Duration;
+
 use crate::backend::QueueBackend;
 use crate::core::error::Result;
 use crate::job::Job;
 use async_trait::async_trait;
 
+#[derive(Clone)]
 pub struct RedisBackend {
     pub url: String,
 }
@@ -103,6 +106,59 @@ impl QueueBackend for RedisBackend {
             .await?;
 
         Ok(())
+    }
+
+    async fn add_delayed(&self, queue: &str, job: Job, delay: Duration) -> Result<()> {
+        let mut conn = self.get_connection().await?;
+        let payload_str = serde_json::to_string(&job)?;
+        let score = chrono::Utc::now().timestamp_millis() + delay.as_millis() as i64;
+
+        let _: () = redis::cmd("ZADD")
+            .arg(format!("delayed:{}", queue))
+            .arg(score)
+            .arg(payload_str)
+            .query_async(&mut conn)
+            .await?;
+        Ok(())
+    }
+
+    async fn transfer_due_jobs(&self, queue: &str) -> Result<usize> {
+        let mut conn = self.get_connection().await?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let delayed_key = format!("delayed:{}", queue);
+
+        let lua_script = r#"
+            local delayed_key = KEYS[1]
+            local stream_key = KEYS[2]
+            local now = tonumber(ARGV[1])
+
+            -- Claim expired tasks
+            local jobs = redis.call('ZRANGE', delayed_key, '-inf', now, 'BYSCORE', 'LIMIT', 0, 100)
+
+            -- Delete these tasks
+            if #jobs > 0 then
+                redis.call('ZREMRANGEBYSCORE', delayed_key, '-inf', now)
+            end
+
+            return jobs
+        "#;
+
+        let jobs: Vec<String> = redis::cmd("EVAL")
+            .arg(lua_script)
+            .arg(2) // KEYS[1]=delayed, KEYS[2]=stream
+            .arg(&delayed_key)
+            .arg(&format!("stream:{}", queue))
+            .arg(now)
+            .query_async(&mut conn)
+            .await?;
+
+        for job_str in &jobs {
+            let job: Job = serde_json::from_str(job_str)?;
+            println!("⏏️ Job [{}] transferred to queue [{}]", job.id, queue);
+            self.add(queue, job).await?;
+        }
+
+        Ok(jobs.len())
     }
 
     async fn fetch(

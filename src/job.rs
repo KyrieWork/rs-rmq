@@ -21,3 +21,14 @@ impl Job {
         self.attempts += 1;
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct JobOptions {
+    pub delay: Option<std::time::Duration>,
+}
+
+impl Default for JobOptions {
+    fn default() -> Self {
+        Self { delay: None }
+    }
+}

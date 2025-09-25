@@ -1,3 +1,4 @@
+use std::time::Duration;
 use crate::core::error::Result;
 use crate::job::Job;
 use async_trait::async_trait;
@@ -5,6 +6,8 @@ use async_trait::async_trait;
 #[async_trait]
 pub trait QueueBackend: Send + Sync {
     async fn add(&self, queue: &str, job: Job) -> Result<()>;
+    async fn add_delayed(&self, queue: &str, job: Job, delay: Duration) -> Result<()>;
+    async fn transfer_due_jobs(&self, queue: &str) -> Result<usize>;
     async fn ensure_group(&self, queue: &str, group: &str) -> Result<()>;
     async fn fetch(
         &self,
