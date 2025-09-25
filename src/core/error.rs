@@ -10,6 +10,9 @@ pub enum QueueError {
     #[error("Serde error: {0}")]
     Serde(#[from] serde_json::Error),
 
+    #[error("Job execution timed out")]
+    Timeout,
+
     #[error("Other error: {0}")]
     Other(String),
 }

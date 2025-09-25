@@ -31,7 +31,8 @@ async fn main() -> anyhow::Result<()> {
         .with_backoff(Backoff::Exponential {
             base: Duration::from_secs(2),
             factor: 2,
-        });
+        })
+        .with_job_timeout(Duration::from_secs(15)); // Custom timeout for this worker
     worker
         .process(|job| async move {
             if job.attempts < 2 {

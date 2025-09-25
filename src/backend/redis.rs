@@ -43,6 +43,7 @@ impl RedisBackend {
                                     let mut id = None;
                                     let mut payload = None;
                                     let mut attempts: u32 = 0;
+                                    let mut timeout_str = None;
 
                                     if let redis::Value::Array(fields) = &msg[1] {
                                         let iter = fields.chunks(2);
@@ -61,6 +62,8 @@ impl RedisBackend {
                                                     payload = Some(val_str.to_string());
                                                 } else if field_str == "attempts" {
                                                     attempts = val_str.parse::<u32>().unwrap_or(0);
+                                                } else if field_str == "timeout" {
+                                                    timeout_str = Some(val_str.to_string());
                                                 }
                                             }
                                         }
@@ -69,10 +72,20 @@ impl RedisBackend {
                                     if let (Some(id), Some(payload)) = (id, payload) {
                                         let json_val: serde_json::Value =
                                             serde_json::from_str(&payload)?;
+                                        
+                                        // Parse timeout from Redis field
+                                        let timeout = match timeout_str {
+                                            Some(ref ts) if ts != "null" => {
+                                                ts.parse::<u64>().ok().map(Duration::from_millis)
+                                            }
+                                            _ => None,
+                                        };
+
                                         let job = Job {
                                             id,
                                             payload: json_val,
                                             attempts,
+                                            timeout,
                                         };
                                         return Ok(Some((msg_id, job)));
                                     }
@@ -94,6 +107,11 @@ impl QueueBackend for RedisBackend {
         let mut conn = self.get_connection().await?;
         let payload_str = serde_json::to_string(&_job.payload)?;
 
+        let timeout_str = match _job.timeout {
+            Some(duration) => duration.as_millis().to_string(),
+            None => "null".to_string(),
+        };
+
         let _: String = redis::cmd("XADD")
             .arg(_queue)
             .arg("*")
@@ -103,6 +121,8 @@ impl QueueBackend for RedisBackend {
             .arg(payload_str)
             .arg("attempts")
             .arg(_job.attempts.to_string())
+            .arg("timeout")
+            .arg(timeout_str)
             .query_async(&mut conn)
             .await?;
 
@@ -221,6 +241,11 @@ impl QueueBackend for RedisBackend {
         let mut conn = self.get_connection().await?;
         let payload_str = serde_json::to_string(&job.payload)?;
 
+        let timeout_str = match job.timeout {
+            Some(duration) => duration.as_millis().to_string(),
+            None => "null".to_string(),
+        };
+
         let _: String = redis::cmd("XADD")
             .arg(dlq)
             .arg("*")
@@ -230,6 +255,8 @@ impl QueueBackend for RedisBackend {
             .arg(payload_str)
             .arg("attempts")
             .arg(job.attempts.to_string())
+            .arg("timeout")
+            .arg(timeout_str)
             .query_async(&mut conn)
             .await?;
 

@@ -4,6 +4,7 @@ use crate::core::error::Result;
 use crate::job::Job;
 use std::time::Duration;
 use tokio::sync::Semaphore;
+use tokio::time;
 use tracing;
 use uuid::Uuid;
 
@@ -15,6 +16,7 @@ pub struct Worker<B: QueueBackend> {
     pub dlq_name: String,
     pub concurrency: usize,
     pub backoff: Option<Backoff>,
+    pub default_job_timeout: Duration,
 }
 
 impl<B: QueueBackend + Clone + 'static> Worker<B> {
@@ -27,6 +29,7 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
             dlq_name: format!("{}-dlq", queue),
             concurrency: 1,
             backoff: None,
+            default_job_timeout: Duration::from_secs(30),
         }
     }
 
@@ -47,6 +50,11 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
 
     pub fn with_backoff(mut self, backoff: Backoff) -> Self {
         self.backoff = Some(backoff);
+        self
+    }
+
+    pub fn with_job_timeout(mut self, timeout: Duration) -> Self {
+        self.default_job_timeout = timeout;
         self
     }
 
@@ -75,16 +83,27 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                 let handler = handler.clone();
                 let max_retries = self.max_retries;
                 let backoff = self.backoff.clone();
+                let default_job_timeout = self.default_job_timeout;
 
                 let _ = tokio::spawn(async move {
                     let _permit = permit;
 
-                    match handler(job.clone()).await {
-                        Ok(_) => {
+                    // Determine timeout duration: job-level > worker-level
+                    let timeout_duration = job.timeout.unwrap_or(default_job_timeout);
+                    
+                    // Execute job with timeout
+                    let result = time::timeout(timeout_duration, handler(job.clone())).await;
+                    
+                    match result {
+                        Ok(Ok(_)) => {
                             let _ = backend.ack(&queue, &group, &msg_id).await;
-                            tracing::info!(job_id = %job.id, "✅ Job processed successfully");
+                            tracing::info!(
+                                job_id = %job.id,
+                                timeout_ms = timeout_duration.as_millis(),
+                                "✅ Job processed successfully"
+                            );
                         }
-                        Err(e) => {
+                        Ok(Err(e)) => {
                             tracing::warn!(
                                 job_id = %job.id,
                                 attempt = job.attempts,
@@ -133,6 +152,59 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                                     job_id = %job.id,
                                     attempt = job.attempts,
                                     "❌ Failed to requeue job, keeping it pending"
+                                );
+                            }
+                        }
+                        Err(_) => {
+                            // Job execution timed out
+                            tracing::error!(
+                                job_id = %job.id,
+                                attempt = job.attempts,
+                                timeout_ms = timeout_duration.as_millis(),
+                                "⏰ Job execution timed out"
+                            );
+                            
+                            // Handle timeout as a failure - reuse the retry logic
+                            job.increment_attempts();
+                            let mut requeued = false;
+
+                            if job.attempts > max_retries {
+                                let _ = backend.move_to_dlq(&dlq_name, job.clone()).await;
+                                requeued = true;
+                                tracing::error!(job_id = %job.id, max_attempts = max_retries, dlq = %dlq_name, "💀 Job exceeded max retries after timeout, moved to DLQ");
+                            } else {
+                                if let Some(backoff) = &backoff {
+                                    let delay = backoff.compute_delay(job.attempts);
+                                    if backend
+                                        .add_delayed(&queue, job.clone(), delay)
+                                        .await
+                                        .is_ok()
+                                    {
+                                        requeued = true;
+                                        tracing::info!(
+                                            job_id = %job.id,
+                                            retry_delay = ?delay,
+                                            attempt = job.attempts,
+                                            "🔄 Job scheduled for retry after timeout with backoff delay"
+                                        );
+                                    }
+                                } else if backend.add(&queue, job.clone()).await.is_ok() {
+                                    requeued = true;
+                                    tracing::info!(
+                                        job_id = %job.id,
+                                        attempt = job.attempts,
+                                        "🔄 Job scheduled for immediate retry after timeout"
+                                    );
+                                }
+                            }
+
+                            if requeued {
+                                let _ = backend.ack(&queue, &group, &msg_id).await;
+                            } else {
+                                tracing::error!(
+                                    job_id = %job.id,
+                                    attempt = job.attempts,
+                                    "❌ Failed to requeue timed-out job, keeping it pending"
                                 );
                             }
                         }
