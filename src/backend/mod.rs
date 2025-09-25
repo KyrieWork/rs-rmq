@@ -1,0 +1,19 @@
+use crate::core::error::Result;
+use crate::job::Job;
+use async_trait::async_trait;
+
+#[async_trait]
+pub trait QueueBackend: Send + Sync {
+    async fn add(&self, queue: &str, job: Job) -> Result<()>;
+    async fn ensure_group(&self, queue: &str, group: &str) -> Result<()>;
+    async fn fetch(
+        &self,
+        queue: &str,
+        group: &str,
+        consumer: &str,
+    ) -> Result<Option<(String, Job)>>;
+    async fn ack(&self, queue: &str, group: &str, msg_id: &str) -> Result<()>;
+    async fn move_to_dlq(&self, dlq: &str, job: Job) -> Result<()>;
+}
+
+pub mod redis;
