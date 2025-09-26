@@ -90,10 +90,10 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
 
                     // Determine timeout duration: job-level > worker-level
                     let timeout_duration = job.timeout.unwrap_or(default_job_timeout);
-                    
+
                     // Execute job with timeout
                     let result = time::timeout(timeout_duration, handler(job.clone())).await;
-                    
+
                     match result {
                         Ok(Ok(_)) => {
                             let _ = backend.ack(&queue, &group, &msg_id).await;
@@ -163,7 +163,7 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                                 timeout_ms = timeout_duration.as_millis(),
                                 "⏰ Job execution timed out"
                             );
-                            
+
                             // Handle timeout as a failure - reuse the retry logic
                             job.increment_attempts();
                             let mut requeued = false;
@@ -213,5 +213,221 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::QueueBackend;
+    use crate::core::error::Result;
+    use crate::job::Job;
+    use async_trait::async_trait;
+    use std::time::Duration;
+
+    // Mock backend for Worker unit tests
+    #[derive(Clone)]
+    struct MockWorkerBackend;
+
+    #[async_trait]
+    impl QueueBackend for MockWorkerBackend {
+        async fn add(&self, _queue: &str, _job: Job) -> Result<()> {
+            Ok(())
+        }
+
+        async fn add_delayed(&self, _queue: &str, _job: Job, _delay: Duration) -> Result<()> {
+            Ok(())
+        }
+
+        async fn transfer_due_jobs(&self, _queue: &str) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn ensure_group(&self, _queue: &str, _group: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn fetch(
+            &self,
+            _queue: &str,
+            _group: &str,
+            _consumer: &str,
+        ) -> Result<Option<(String, Job)>> {
+            Ok(None)
+        }
+
+        async fn ack(&self, _queue: &str, _group: &str, _msg_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn move_to_dlq(&self, _dlq: &str, _job: Job) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_worker_new() {
+        let backend = MockWorkerBackend;
+        let queue_name = "test-worker-queue";
+        let worker = Worker::new(backend, queue_name);
+
+        assert_eq!(worker.queue, queue_name);
+        assert_eq!(worker.group, "rsrmq_group");
+        assert_eq!(worker.max_retries, 3);
+        assert_eq!(worker.dlq_name, format!("{}-dlq", queue_name));
+        assert_eq!(worker.concurrency, 1);
+        assert!(worker.backoff.is_none());
+        assert_eq!(worker.default_job_timeout, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn test_worker_with_max_retries() {
+        let backend = MockWorkerBackend;
+        let worker = Worker::new(backend, "test-queue").with_max_retries(5);
+
+        assert_eq!(worker.max_retries, 5);
+    }
+
+    #[test]
+    fn test_worker_with_dlq() {
+        let backend = MockWorkerBackend;
+        let custom_dlq = "custom-dead-letter-queue";
+        let worker = Worker::new(backend, "test-queue").with_dlq(custom_dlq);
+
+        assert_eq!(worker.dlq_name, custom_dlq);
+    }
+
+    #[test]
+    fn test_worker_with_concurrency() {
+        let backend = MockWorkerBackend;
+        let worker = Worker::new(backend, "test-queue").with_concurrency(10);
+
+        assert_eq!(worker.concurrency, 10);
+    }
+
+    #[test]
+    fn test_worker_with_backoff() {
+        let backend = MockWorkerBackend;
+        let backoff = Backoff::Fixed(Duration::from_secs(5));
+        let worker = Worker::new(backend, "test-queue").with_backoff(backoff.clone());
+
+        assert!(worker.backoff.is_some());
+        if let Some(worker_backoff) = &worker.backoff {
+            // Test the backoff behavior
+            assert_eq!(worker_backoff.compute_delay(1), Duration::from_secs(5));
+            assert_eq!(worker_backoff.compute_delay(3), Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn test_worker_with_exponential_backoff() {
+        let backend = MockWorkerBackend;
+        let backoff = Backoff::Exponential {
+            base: Duration::from_secs(1),
+            factor: 2,
+        };
+        let worker = Worker::new(backend, "test-queue").with_backoff(backoff);
+
+        assert!(worker.backoff.is_some());
+        if let Some(worker_backoff) = &worker.backoff {
+            assert_eq!(worker_backoff.compute_delay(0), Duration::from_secs(1));
+            assert_eq!(worker_backoff.compute_delay(1), Duration::from_secs(2));
+            assert_eq!(worker_backoff.compute_delay(2), Duration::from_secs(4));
+        }
+    }
+
+    #[test]
+    fn test_worker_with_job_timeout() {
+        let backend = MockWorkerBackend;
+        let timeout = Duration::from_secs(60);
+        let worker = Worker::new(backend, "test-queue").with_job_timeout(timeout);
+
+        assert_eq!(worker.default_job_timeout, timeout);
+    }
+
+    #[test]
+    fn test_worker_builder_chain() {
+        let backend = MockWorkerBackend;
+        let backoff = Backoff::Exponential {
+            base: Duration::from_millis(100),
+            factor: 3,
+        };
+
+        let worker = Worker::new(backend, "chained-queue")
+            .with_max_retries(7)
+            .with_dlq("custom-dlq")
+            .with_concurrency(5)
+            .with_backoff(backoff)
+            .with_job_timeout(Duration::from_secs(45));
+
+        assert_eq!(worker.queue, "chained-queue");
+        assert_eq!(worker.max_retries, 7);
+        assert_eq!(worker.dlq_name, "custom-dlq");
+        assert_eq!(worker.concurrency, 5);
+        assert!(worker.backoff.is_some());
+        assert_eq!(worker.default_job_timeout, Duration::from_secs(45));
+    }
+
+    #[test]
+    fn test_worker_default_group_name() {
+        let backend = MockWorkerBackend;
+        let worker = Worker::new(backend, "test-queue");
+
+        assert_eq!(worker.group, "rsrmq_group");
+    }
+
+    #[test]
+    fn test_worker_default_dlq_naming() {
+        let backend = MockWorkerBackend;
+
+        let worker1 = Worker::new(backend.clone(), "emails");
+        assert_eq!(worker1.dlq_name, "emails-dlq");
+
+        let worker2 = Worker::new(backend.clone(), "orders");
+        assert_eq!(worker2.dlq_name, "orders-dlq");
+
+        let worker3 = Worker::new(backend, "notifications");
+        assert_eq!(worker3.dlq_name, "notifications-dlq");
+    }
+
+    #[test]
+    fn test_worker_extreme_configurations() {
+        let backend = MockWorkerBackend;
+        
+        // Test zero retries and high concurrency
+        let worker = Worker::new(backend, "test-queue")
+            .with_max_retries(0)
+            .with_concurrency(100);
+        
+        assert_eq!(worker.max_retries, 0);
+        assert_eq!(worker.concurrency, 100);
+    }
+
+    #[test]
+    fn test_worker_timeout_extremes() {
+        let backend = MockWorkerBackend;
+        
+        // Test very short timeout
+        let short_worker = Worker::new(backend.clone(), "test-queue")
+            .with_job_timeout(Duration::from_millis(100));
+        assert_eq!(short_worker.default_job_timeout, Duration::from_millis(100));
+        
+        // Test very long timeout
+        let long_worker = Worker::new(backend, "test-queue")
+            .with_job_timeout(Duration::from_secs(3600));
+        assert_eq!(long_worker.default_job_timeout, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn test_worker_clone_backend() {
+        let backend = MockWorkerBackend;
+
+        // Test that we can create multiple workers with the same backend
+        let worker1 = Worker::new(backend.clone(), "queue1");
+        let worker2 = Worker::new(backend.clone(), "queue2");
+
+        assert_eq!(worker1.queue, "queue1");
+        assert_eq!(worker2.queue, "queue2");
+        assert_ne!(worker1.dlq_name, worker2.dlq_name);
     }
 }

@@ -72,7 +72,7 @@ impl RedisBackend {
                                     if let (Some(id), Some(payload)) = (id, payload) {
                                         let json_val: serde_json::Value =
                                             serde_json::from_str(&payload)?;
-                                        
+
                                         // Parse timeout from Redis field
                                         let timeout = match timeout_str {
                                             Some(ref ts) if ts != "null" => {
@@ -150,11 +150,9 @@ impl QueueBackend for RedisBackend {
 
         let lua_script = r#"
             local delayed_key = KEYS[1]
-            local stream_key = KEYS[2]
             local now = tonumber(ARGV[1])
 
-            -- Claim expired tasks
-            local jobs = redis.call('ZRANGE', delayed_key, '-inf', now, 'BYSCORE', 'LIMIT', 0, 100)
+            local jobs = redis.call('ZRANGEBYSCORE', delayed_key, '-inf', now, 'LIMIT', 0, 100)
 
             -- Delete these tasks
             if #jobs > 0 then
@@ -166,9 +164,8 @@ impl QueueBackend for RedisBackend {
 
         let jobs: Vec<String> = redis::cmd("EVAL")
             .arg(lua_script)
-            .arg(2) // KEYS[1]=delayed, KEYS[2]=stream
+            .arg(1) // Only KEYS[1]=delayed
             .arg(&delayed_key)
-            .arg(&format!("stream:{}", queue))
             .arg(now)
             .query_async(&mut conn)
             .await?;
@@ -223,7 +220,7 @@ impl QueueBackend for RedisBackend {
             .arg("CREATE")
             .arg(queue)
             .arg(group)
-            .arg("$")
+            .arg("0") // Start from beginning of stream, not from "$" (latest)
             .arg("MKSTREAM")
             .query_async(&mut conn)
             .await;
@@ -261,5 +258,210 @@ impl QueueBackend for RedisBackend {
             .await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redis::Value as RedisValue;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[test]
+    fn test_redis_backend_new() {
+        let url = "redis://127.0.0.1:6379/";
+        let backend = RedisBackend::new(url);
+        assert_eq!(backend.url, url);
+    }
+
+    #[test]
+    fn test_parse_job_valid_data() {
+        // Mock Redis stream response: [[stream_name, [[msg_id, [field1, value1, field2, value2, ...]]]]]
+        let redis_response = RedisValue::Array(vec![RedisValue::Array(vec![
+            RedisValue::BulkString(b"test-queue".to_vec()), // stream name
+            RedisValue::Array(vec![RedisValue::Array(vec![
+                RedisValue::BulkString(b"1234567890-0".to_vec()), // message id
+                RedisValue::Array(vec![
+                    RedisValue::BulkString(b"id".to_vec()),
+                    RedisValue::BulkString(b"job-123".to_vec()),
+                    RedisValue::BulkString(b"payload".to_vec()),
+                    RedisValue::BulkString(b"{\"task\":\"test\"}".to_vec()),
+                    RedisValue::BulkString(b"attempts".to_vec()),
+                    RedisValue::BulkString(b"0".to_vec()),
+                    RedisValue::BulkString(b"timeout".to_vec()),
+                    RedisValue::BulkString(b"5000".to_vec()),
+                ]),
+            ])]),
+        ])]);
+
+        let result = RedisBackend::parse_job(redis_response).unwrap();
+        assert!(result.is_some());
+
+        let (msg_id, job) = result.unwrap();
+        assert_eq!(msg_id, "1234567890-0");
+        assert_eq!(job.id, "job-123");
+        assert_eq!(job.attempts, 0);
+        assert_eq!(job.timeout, Some(Duration::from_millis(5000)));
+        assert_eq!(job.payload, json!({"task": "test"}));
+    }
+
+    #[test]
+    fn test_parse_job_no_timeout() {
+        let redis_response = RedisValue::Array(vec![RedisValue::Array(vec![
+            RedisValue::BulkString(b"test-queue".to_vec()),
+            RedisValue::Array(vec![RedisValue::Array(vec![
+                RedisValue::BulkString(b"1234567890-1".to_vec()),
+                RedisValue::Array(vec![
+                    RedisValue::BulkString(b"id".to_vec()),
+                    RedisValue::BulkString(b"job-456".to_vec()),
+                    RedisValue::BulkString(b"payload".to_vec()),
+                    RedisValue::BulkString(b"{\"task\":\"no_timeout\"}".to_vec()),
+                    RedisValue::BulkString(b"attempts".to_vec()),
+                    RedisValue::BulkString(b"2".to_vec()),
+                    RedisValue::BulkString(b"timeout".to_vec()),
+                    RedisValue::BulkString(b"null".to_vec()),
+                ]),
+            ])]),
+        ])]);
+
+        let result = RedisBackend::parse_job(redis_response).unwrap();
+        assert!(result.is_some());
+
+        let (msg_id, job) = result.unwrap();
+        assert_eq!(msg_id, "1234567890-1");
+        assert_eq!(job.id, "job-456");
+        assert_eq!(job.attempts, 2);
+        assert_eq!(job.timeout, None);
+        assert_eq!(job.payload, json!({"task": "no_timeout"}));
+    }
+
+    #[test]
+    fn test_parse_job_empty_response() {
+        let redis_response = RedisValue::Array(vec![]);
+        let result = RedisBackend::parse_job(redis_response).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_parse_job_null_response() {
+        let redis_response = RedisValue::Nil;
+        let result = RedisBackend::parse_job(redis_response).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_parse_job_missing_required_fields() {
+        // Missing 'id' field
+        let redis_response = RedisValue::Array(vec![RedisValue::Array(vec![
+            RedisValue::BulkString(b"test-queue".to_vec()),
+            RedisValue::Array(vec![RedisValue::Array(vec![
+                RedisValue::BulkString(b"1234567890-2".to_vec()),
+                RedisValue::Array(vec![
+                    RedisValue::BulkString(b"payload".to_vec()),
+                    RedisValue::BulkString(b"{\"task\":\"missing_id\"}".to_vec()),
+                    RedisValue::BulkString(b"attempts".to_vec()),
+                    RedisValue::BulkString(b"0".to_vec()),
+                ]),
+            ])]),
+        ])]);
+
+        let result = RedisBackend::parse_job(redis_response).unwrap();
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_parse_job_invalid_json_payload() {
+        let redis_response = RedisValue::Array(vec![RedisValue::Array(vec![
+            RedisValue::BulkString(b"test-queue".to_vec()),
+            RedisValue::Array(vec![RedisValue::Array(vec![
+                RedisValue::BulkString(b"1234567890-3".to_vec()),
+                RedisValue::Array(vec![
+                    RedisValue::BulkString(b"id".to_vec()),
+                    RedisValue::BulkString(b"job-789".to_vec()),
+                    RedisValue::BulkString(b"payload".to_vec()),
+                    RedisValue::BulkString(b"{invalid_json".to_vec()),
+                    RedisValue::BulkString(b"attempts".to_vec()),
+                    RedisValue::BulkString(b"0".to_vec()),
+                ]),
+            ])]),
+        ])]);
+
+        let result = RedisBackend::parse_job(redis_response);
+        assert!(result.is_err()); // Should fail due to JSON parsing error
+    }
+
+    #[test]
+    fn test_parse_job_field_parsing_errors() {
+        // Test invalid attempts and timeout in one test to reduce redundancy
+        let redis_response = RedisValue::Array(vec![RedisValue::Array(vec![
+            RedisValue::BulkString(b"test-queue".to_vec()),
+            RedisValue::Array(vec![RedisValue::Array(vec![
+                RedisValue::BulkString(b"1234567890-4".to_vec()),
+                RedisValue::Array(vec![
+                    RedisValue::BulkString(b"id".to_vec()),
+                    RedisValue::BulkString(b"job-invalid".to_vec()),
+                    RedisValue::BulkString(b"payload".to_vec()),
+                    RedisValue::BulkString(b"{\"task\":\"test\"}".to_vec()),
+                    RedisValue::BulkString(b"attempts".to_vec()),
+                    RedisValue::BulkString(b"not_a_number".to_vec()),
+                    RedisValue::BulkString(b"timeout".to_vec()),
+                    RedisValue::BulkString(b"invalid_timeout".to_vec()),
+                ]),
+            ])]),
+        ])]);
+
+        let result = RedisBackend::parse_job(redis_response).unwrap();
+        assert!(result.is_some());
+
+        let (_, job) = result.unwrap();
+        // Should default to 0 when attempts parsing fails
+        assert_eq!(job.attempts, 0);
+        // Should default to None when timeout parsing fails
+        assert_eq!(job.timeout, None);
+    }
+
+    #[test]
+    fn test_parse_job_complex_payload() {
+        let complex_payload = json!({
+            "task": "complex_task",
+            "data": {
+                "nested": {
+                    "value": 42,
+                    "array": [1, 2, 3]
+                }
+            },
+            "metadata": {
+                "priority": "high",
+                "tags": ["urgent", "important"]
+            }
+        });
+
+        let redis_response = RedisValue::Array(vec![RedisValue::Array(vec![
+            RedisValue::BulkString(b"complex-queue".to_vec()),
+            RedisValue::Array(vec![RedisValue::Array(vec![
+                RedisValue::BulkString(b"1234567890-6".to_vec()),
+                RedisValue::Array(vec![
+                    RedisValue::BulkString(b"id".to_vec()),
+                    RedisValue::BulkString(b"complex-job".to_vec()),
+                    RedisValue::BulkString(b"payload".to_vec()),
+                    RedisValue::BulkString(complex_payload.to_string().as_bytes().to_vec()),
+                    RedisValue::BulkString(b"attempts".to_vec()),
+                    RedisValue::BulkString(b"3".to_vec()),
+                    RedisValue::BulkString(b"timeout".to_vec()),
+                    RedisValue::BulkString(b"15000".to_vec()),
+                ]),
+            ])]),
+        ])]);
+
+        let result = RedisBackend::parse_job(redis_response).unwrap();
+        assert!(result.is_some());
+
+        let (msg_id, job) = result.unwrap();
+        assert_eq!(msg_id, "1234567890-6");
+        assert_eq!(job.id, "complex-job");
+        assert_eq!(job.attempts, 3);
+        assert_eq!(job.timeout, Some(Duration::from_millis(15000)));
+        assert_eq!(job.payload, complex_payload);
     }
 }
