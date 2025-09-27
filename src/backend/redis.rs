@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::backend::QueueBackend;
 use crate::core::error::Result;
-use crate::job::Job;
+use crate::job::{Job, QueueConfig};
 use async_trait::async_trait;
 use tracing;
 
@@ -143,6 +143,42 @@ impl QueueBackend for RedisBackend {
         Ok(())
     }
 
+    async fn add_with_config(&self, queue: &str, job: Job, config: &QueueConfig) -> Result<()> {
+        let mut conn = self.get_connection().await?;
+        let payload_str = serde_json::to_string(&job.payload)?;
+
+        let timeout_str = match job.timeout {
+            Some(duration) => duration.as_millis().to_string(),
+            None => "null".to_string(),
+        };
+
+        let mut cmd = redis::cmd("XADD");
+        cmd.arg(queue);
+
+        if config.max_length > 0 {
+            cmd.arg("MAXLEN");
+            if config.approximate_trim {
+                cmd.arg("~");
+            }
+            cmd.arg(config.max_length);
+        }
+
+        let _: String = cmd
+            .arg("*")
+            .arg("id")
+            .arg(job.id)
+            .arg("payload")
+            .arg(payload_str)
+            .arg("attempts")
+            .arg(job.attempts.to_string())
+            .arg("timeout")
+            .arg(timeout_str)
+            .query_async(&mut conn)
+            .await?;
+
+        Ok(())
+    }
+
     async fn transfer_due_jobs(&self, queue: &str) -> Result<usize> {
         let mut conn = self.get_connection().await?;
         let now = chrono::Utc::now().timestamp_millis();
@@ -208,6 +244,16 @@ impl QueueBackend for RedisBackend {
         let _: () = redis::cmd("XACK")
             .arg(queue)
             .arg(group)
+            .arg(msg_id)
+            .query_async(&mut conn)
+            .await?;
+        Ok(())
+    }
+
+    async fn remove(&self, queue: &str, msg_id: &str) -> Result<()> {
+        let mut conn = self.get_connection().await?;
+        let _: u32 = redis::cmd("XDEL")
+            .arg(queue)
             .arg(msg_id)
             .query_async(&mut conn)
             .await?;

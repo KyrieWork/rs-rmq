@@ -8,5 +8,6 @@ pub mod worker;
 
 pub use job::Job;
 pub use job::JobOptions;
+pub use job::QueueConfig;
 pub use queue::Queue;
 pub use worker::Worker;

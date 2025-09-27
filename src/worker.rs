@@ -1,7 +1,7 @@
 use crate::backend::QueueBackend;
 use crate::backoff::Backoff;
 use crate::core::error::Result;
-use crate::job::Job;
+use crate::job::{Job, QueueConfig};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time;
@@ -17,6 +17,7 @@ pub struct Worker<B: QueueBackend> {
     pub concurrency: usize,
     pub backoff: Option<Backoff>,
     pub default_job_timeout: Duration,
+    pub config: QueueConfig,
 }
 
 impl<B: QueueBackend + Clone + 'static> Worker<B> {
@@ -30,6 +31,7 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
             concurrency: 1,
             backoff: None,
             default_job_timeout: Duration::from_secs(30),
+            config: QueueConfig::default(),
         }
     }
 
@@ -55,6 +57,11 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
 
     pub fn with_job_timeout(mut self, timeout: Duration) -> Self {
         self.default_job_timeout = timeout;
+        self
+    }
+
+    pub fn with_config(mut self, config: QueueConfig) -> Self {
+        self.config = config;
         self
     }
 
@@ -84,6 +91,7 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                 let max_retries = self.max_retries;
                 let backoff = self.backoff.clone();
                 let default_job_timeout = self.default_job_timeout;
+                let config = self.config.clone();
 
                 let _ = tokio::spawn(async move {
                     let _permit = permit;
@@ -97,6 +105,7 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                     match result {
                         Ok(Ok(_)) => {
                             let _ = backend.ack(&queue, &group, &msg_id).await;
+
                             tracing::info!(
                                 job_id = %job.id,
                                 timeout_ms = timeout_duration.as_millis(),
@@ -113,7 +122,6 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                             );
                             job.increment_attempts();
                             let mut requeued = false;
-                            // let _ = backend.ack(&queue, &group, &msg_id).await;
 
                             if job.attempts > max_retries {
                                 let _ = backend.move_to_dlq(&dlq_name, job.clone()).await;
@@ -135,7 +143,11 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                                             "🔄 Job scheduled for retry with backoff delay"
                                         );
                                     }
-                                } else if backend.add(&queue, job.clone()).await.is_ok() {
+                                } else if backend
+                                    .add_with_config(&queue, job.clone(), &config)
+                                    .await
+                                    .is_ok()
+                                {
                                     requeued = true;
                                     tracing::info!(
                                         job_id = %job.id,
@@ -188,7 +200,11 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                                             "🔄 Job scheduled for retry after timeout with backoff delay"
                                         );
                                     }
-                                } else if backend.add(&queue, job.clone()).await.is_ok() {
+                                } else if backend
+                                    .add_with_config(&queue, job.clone(), &config)
+                                    .await
+                                    .is_ok()
+                                {
                                     requeued = true;
                                     tracing::info!(
                                         job_id = %job.id,
@@ -208,6 +224,15 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                                 );
                             }
                         }
+                    }
+
+                    if config.remove_on_complete {
+                        let _ = backend.remove(&queue, &msg_id).await;
+                        tracing::debug!(
+                            job_id = %job.id,
+                            msg_id = %msg_id,
+                            "🗑️ Job removed after completion"
+                        );
                     }
                 });
             }
@@ -239,6 +264,15 @@ mod tests {
             Ok(())
         }
 
+        async fn add_with_config(
+            &self,
+            _queue: &str,
+            _job: Job,
+            _config: &QueueConfig,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn transfer_due_jobs(&self, _queue: &str) -> Result<usize> {
             Ok(0)
         }
@@ -257,6 +291,10 @@ mod tests {
         }
 
         async fn ack(&self, _queue: &str, _group: &str, _msg_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn remove(&self, _queue: &str, _msg_id: &str) -> Result<()> {
             Ok(())
         }
 
@@ -393,12 +431,12 @@ mod tests {
     #[test]
     fn test_worker_extreme_configurations() {
         let backend = MockWorkerBackend;
-        
+
         // Test zero retries and high concurrency
         let worker = Worker::new(backend, "test-queue")
             .with_max_retries(0)
             .with_concurrency(100);
-        
+
         assert_eq!(worker.max_retries, 0);
         assert_eq!(worker.concurrency, 100);
     }
@@ -406,15 +444,15 @@ mod tests {
     #[test]
     fn test_worker_timeout_extremes() {
         let backend = MockWorkerBackend;
-        
+
         // Test very short timeout
-        let short_worker = Worker::new(backend.clone(), "test-queue")
-            .with_job_timeout(Duration::from_millis(100));
+        let short_worker =
+            Worker::new(backend.clone(), "test-queue").with_job_timeout(Duration::from_millis(100));
         assert_eq!(short_worker.default_job_timeout, Duration::from_millis(100));
-        
+
         // Test very long timeout
-        let long_worker = Worker::new(backend, "test-queue")
-            .with_job_timeout(Duration::from_secs(3600));
+        let long_worker =
+            Worker::new(backend, "test-queue").with_job_timeout(Duration::from_secs(3600));
         assert_eq!(long_worker.default_job_timeout, Duration::from_secs(3600));
     }
 

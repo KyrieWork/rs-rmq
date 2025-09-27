@@ -1,11 +1,12 @@
 use crate::backend::QueueBackend;
 use crate::core::error::Result;
-use crate::job::{Job, JobOptions};
+use crate::job::{Job, JobOptions, QueueConfig};
 use std::time::Duration;
 
 pub struct Queue<B: QueueBackend + Send + Sync + 'static> {
     pub name: String,
     backend: B,
+    pub config: QueueConfig,
 }
 
 impl<B: QueueBackend + Send + Sync + 'static> Queue<B> {
@@ -13,12 +14,22 @@ impl<B: QueueBackend + Send + Sync + 'static> Queue<B> {
         Queue {
             name: name.to_string(),
             backend,
+            config: QueueConfig::default(),
+        }
+    }
+
+    pub fn with_config(backend: B, name: &str, config: QueueConfig) -> Self {
+        Queue {
+            name: name.to_string(),
+            backend,
+            config,
         }
     }
 
     pub async fn add(&self, job: Job) -> Result<()> {
-        self.backend.add(self.name.as_str(), job).await?;
-        Ok(())
+        self.backend
+            .add_with_config(self.name.as_str(), job, &self.config)
+            .await
     }
 
     pub async fn add_with_options(&self, mut job: Job, options: JobOptions) -> Result<()> {
@@ -137,6 +148,19 @@ mod tests {
             Ok(())
         }
 
+        async fn add_with_config(
+            &self,
+            queue: &str,
+            job: Job,
+            _config: &QueueConfig,
+        ) -> Result<()> {
+            self.record_operation(Operation::Add {
+                queue: queue.to_string(),
+                job,
+            });
+            Ok(())
+        }
+
         async fn transfer_due_jobs(&self, queue: &str) -> Result<usize> {
             self.record_operation(Operation::TransferDueJobs {
                 queue: queue.to_string(),
@@ -173,6 +197,10 @@ mod tests {
                 group: group.to_string(),
                 msg_id: msg_id.to_string(),
             });
+            Ok(())
+        }
+
+        async fn remove(&self, _queue: &str, _msg_id: &str) -> Result<()> {
             Ok(())
         }
 

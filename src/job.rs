@@ -74,6 +74,23 @@ impl Default for JobOptions {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct QueueConfig {
+    pub remove_on_complete: bool,
+    pub max_length: u32,
+    pub approximate_trim: bool,
+}
+
+impl Default for QueueConfig {
+    fn default() -> Self {
+        Self {
+            remove_on_complete: true,
+            max_length: 0,
+            approximate_trim: true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -43,7 +43,7 @@ mod tests {
     use super::*;
     use crate::backend::QueueBackend;
     use crate::core::error::Result;
-    use crate::job::Job;
+    use crate::job::{Job, QueueConfig};
     use async_trait::async_trait;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -91,6 +91,15 @@ mod tests {
             Ok(())
         }
 
+        async fn add_with_config(
+            &self,
+            _queue: &str,
+            _job: Job,
+            _config: &QueueConfig,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn transfer_due_jobs(&self, _queue: &str) -> Result<usize> {
             self.transfer_count.fetch_add(1, Ordering::Relaxed);
 
@@ -117,6 +126,10 @@ mod tests {
         }
 
         async fn ack(&self, _queue: &str, _group: &str, _msg_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn remove(&self, _queue: &str, _msg_id: &str) -> Result<()> {
             Ok(())
         }
 

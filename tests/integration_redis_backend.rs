@@ -1,7 +1,7 @@
 mod common;
 
 use common::*;
-use rs_rmq::{Job, backend::redis::RedisBackend, backend::QueueBackend};
+use rs_rmq::{Job, backend::QueueBackend, backend::redis::RedisBackend};
 use serde_json::json;
 use std::time::Duration;
 use tokio::time::sleep;
@@ -28,10 +28,10 @@ async fn test_redis_backend_add_and_fetch() {
     // Fetch the job
     let fetched = backend.fetch(queue_name, group_name, consumer_name).await;
     assert!(fetched.is_ok());
-    
+
     let fetched_job = fetched.unwrap();
     assert!(fetched_job.is_some());
-    
+
     let (msg_id, retrieved_job) = fetched_job.unwrap();
     assert!(!msg_id.is_empty());
     assert_eq!(retrieved_job.id, job.id);
@@ -91,16 +91,16 @@ async fn test_redis_backend_move_to_dlq() {
     // Verify job is in DLQ by setting up consumer group and fetching
     let group_name = "dlq_group";
     let consumer_name = "dlq_consumer";
-    
+
     let result = backend.ensure_group(dlq_name, group_name).await;
     assert!(result.is_ok());
-    
+
     let fetched = backend.fetch(dlq_name, group_name, consumer_name).await;
     assert!(fetched.is_ok());
-    
+
     let fetched_job = fetched.unwrap();
     assert!(fetched_job.is_some());
-    
+
     let (msg_id, dlq_job) = fetched_job.unwrap();
     assert_eq!(dlq_job.id, job.id);
     assert_eq!(dlq_job.attempts, 5);
@@ -129,15 +129,15 @@ async fn test_redis_backend_job_with_timeout() {
     // Ensure consumer group and fetch
     let _ = backend.ensure_group(queue_name, group_name).await;
     let fetched = backend.fetch(queue_name, group_name, consumer_name).await;
-    
+
     assert!(fetched.is_ok());
     let fetched_job = fetched.unwrap();
     assert!(fetched_job.is_some());
-    
+
     let (msg_id, retrieved_job) = fetched_job.unwrap();
     assert_eq!(retrieved_job.timeout, Some(timeout));
     assert_eq!(retrieved_job.id, job.id);
-    
+
     // Clean up
     let _ = backend.ack(queue_name, group_name, &msg_id).await;
     let _ = cleanup_redis_data(&backend, queue_name).await;
@@ -167,11 +167,11 @@ async fn test_redis_backend_multiple_jobs() {
     // Fetch jobs one by one
     let mut fetched_jobs = Vec::new();
     let mut msg_ids = Vec::new();
-    
+
     for _ in 0..3 {
         let fetched = backend.fetch(queue_name, group_name, consumer_name).await;
         assert!(fetched.is_ok());
-        
+
         let job_data = fetched.unwrap();
         if let Some((msg_id, job)) = job_data {
             msg_ids.push(msg_id);
@@ -181,11 +181,11 @@ async fn test_redis_backend_multiple_jobs() {
 
     // Should have fetched all 3 jobs
     assert_eq!(fetched_jobs.len(), 3);
-    
+
     // Verify we got all the jobs (order might be different)
     let original_ids: Vec<&String> = [&job1.id, &job2.id, &job3.id].into_iter().collect();
     let fetched_ids: Vec<&String> = fetched_jobs.iter().map(|j| &j.id).collect();
-    
+
     for id in &original_ids {
         assert!(fetched_ids.contains(id));
     }
@@ -267,13 +267,13 @@ async fn test_redis_backend_complex_payload() {
     // Add and retrieve job
     let _ = backend.add(queue_name, job.clone()).await;
     let _ = backend.ensure_group(queue_name, group_name).await;
-    
+
     let fetched = backend.fetch(queue_name, group_name, consumer_name).await;
     assert!(fetched.is_ok());
-    
+
     let job_data = fetched.unwrap();
     assert!(job_data.is_some());
-    
+
     let (msg_id, retrieved_job) = job_data.unwrap();
     assert_eq!(retrieved_job.payload, complex_payload);
     assert_eq!(retrieved_job.timeout, Some(Duration::from_secs(45)));
