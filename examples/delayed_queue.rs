@@ -18,7 +18,6 @@ async fn main() -> anyhow::Result<()> {
             Job::new(json!({"task": "send_email", "to": "user@example.com"})),
             JobOptions {
                 delay: Some(Duration::from_secs(5)),
-                timeout: None,
             },
         )
         .await?;

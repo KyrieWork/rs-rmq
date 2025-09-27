@@ -17,19 +17,17 @@ async fn main() -> anyhow::Result<()> {
     
     // Example 1: Job with custom timeout (5 seconds)
     queue
-        .add_with_timeout(
-            Job::new(json!({"task": "quick_task", "id": 1})),
-            Duration::from_secs(5),
+        .add(
+            Job::new(json!({"task": "quick_task", "id": 1})).with_timeout(Duration::from_secs(5)),
         )
         .await?;
 
     // Example 2: Job using JobOptions with both delay and timeout
     queue
         .add_with_options(
-            Job::new(json!({"task": "delayed_timeout_task", "id": 2})),
+            Job::new(json!({"task": "delayed_timeout_task", "id": 2})).with_timeout(Duration::from_secs(3)),
             JobOptions {
-                delay: Some(Duration::from_secs(2)),
-                timeout: Some(Duration::from_secs(3)),
+                delay: Some(Duration::from_secs(2))
             },
         )
         .await?;

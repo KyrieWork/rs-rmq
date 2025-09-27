@@ -1,7 +1,8 @@
+use crate::QueueConfig;
 use crate::backend::QueueBackend;
 use crate::backoff::Backoff;
 use crate::core::error::Result;
-use crate::job::{Job, QueueConfig};
+use crate::job::Job;
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time;

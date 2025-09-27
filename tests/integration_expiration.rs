@@ -18,7 +18,7 @@ async fn test_remove_on_complete_enabled() {
         approximate_trim: true,
     };
 
-    let queue = Queue::with_config(backend.clone(), queue_name, config.clone());
+    let queue = Queue::new(backend.clone(), queue_name).with_config(config.clone());
     let worker = Worker::new(backend.clone(), queue_name).with_config(config);
 
     let job = create_test_job("remove_on_complete_test");
@@ -69,7 +69,7 @@ async fn test_remove_on_complete_disabled() {
         approximate_trim: true,
     };
 
-    let queue = Queue::with_config(backend.clone(), queue_name, config.clone());
+    let queue = Queue::new(backend.clone(), queue_name).with_config(config.clone());
     let worker = Worker::new(backend.clone(), queue_name).with_config(config);
 
     let job = create_test_job("keep_on_complete_test");
@@ -120,7 +120,7 @@ async fn test_max_length_configuration() {
         approximate_trim: true,
     };
 
-    let queue = Queue::with_config(backend.clone(), queue_name, config);
+    let queue = Queue::new(backend.clone(), queue_name).with_config(config);
 
     for i in 1..=5 {
         let job = Job::new(json!({"id": i, "task": "max_length_test"}));
@@ -158,7 +158,7 @@ async fn test_max_length_with_approximate_trim() {
         approximate_trim: true,
     };
 
-    let queue_approximate = Queue::with_config(backend.clone(), queue_name, config_approximate);
+    let queue_approximate = Queue::new(backend.clone(), queue_name).with_config(config_approximate);
 
     for i in 1..=4 {
         let job = Job::new(json!({"id": i, "task": "approximate_test"}));
@@ -201,7 +201,7 @@ async fn test_worker_with_multiple_config_options() {
         approximate_trim: false,
     };
 
-    let queue = Queue::with_config(backend.clone(), queue_name, config.clone());
+    let queue = Queue::new(backend.clone(), queue_name).with_config(config.clone());
     let worker = Worker::new(backend.clone(), queue_name)
         .with_config(config)
         .with_max_retries(2);
@@ -249,7 +249,7 @@ async fn test_failed_job_not_removed() {
         approximate_trim: true,
     };
 
-    let queue = Queue::with_config(backend.clone(), queue_name, config.clone());
+    let queue = Queue::new(backend.clone(), queue_name).with_config(config.clone());
     let worker = Worker::new(backend.clone(), queue_name)
         .with_config(config)
         .with_max_retries(1);

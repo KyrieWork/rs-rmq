@@ -1,7 +1,23 @@
 use crate::backend::QueueBackend;
 use crate::core::error::Result;
-use crate::job::{Job, JobOptions, QueueConfig};
-use std::time::Duration;
+use crate::job::{Job, JobOptions};
+
+#[derive(Debug, Clone)]
+pub struct QueueConfig {
+    pub remove_on_complete: bool,
+    pub max_length: u32,
+    pub approximate_trim: bool,
+}
+
+impl Default for QueueConfig {
+    fn default() -> Self {
+        Self {
+            remove_on_complete: true,
+            max_length: 0,
+            approximate_trim: true,
+        }
+    }
+}
 
 pub struct Queue<B: QueueBackend + Send + Sync + 'static> {
     pub name: String,
@@ -18,12 +34,9 @@ impl<B: QueueBackend + Send + Sync + 'static> Queue<B> {
         }
     }
 
-    pub fn with_config(backend: B, name: &str, config: QueueConfig) -> Self {
-        Queue {
-            name: name.to_string(),
-            backend,
-            config,
-        }
+    pub fn with_config(mut self, config: QueueConfig) -> Self {
+        self.config = config;
+        self
     }
 
     pub async fn add(&self, job: Job) -> Result<()> {
@@ -32,35 +45,12 @@ impl<B: QueueBackend + Send + Sync + 'static> Queue<B> {
             .await
     }
 
-    pub async fn add_with_options(&self, mut job: Job, options: JobOptions) -> Result<()> {
-        // Set job timeout if provided in options
-        if let Some(timeout) = options.timeout {
-            job.timeout = Some(timeout);
-        }
-
-        // Handle delay option
+    pub async fn add_with_options(&self, job: Job, options: JobOptions) -> Result<()> {
         if let Some(delay) = options.delay {
             self.backend.add_delayed(&self.name, job, delay).await
         } else {
             self.backend.add(&self.name, job).await
         }
-    }
-
-    /// Convenience method to add a job with a specific timeout
-    pub async fn add_with_timeout(&self, mut job: Job, timeout: Duration) -> Result<()> {
-        job.timeout = Some(timeout);
-        self.backend.add(&self.name, job).await
-    }
-
-    /// Convenience method to add a delayed job with a specific timeout
-    pub async fn add_delayed_with_timeout(
-        &self,
-        mut job: Job,
-        delay: Duration,
-        timeout: Duration,
-    ) -> Result<()> {
-        job.timeout = Some(timeout);
-        self.backend.add_delayed(&self.name, job, delay).await
     }
 }
 
@@ -71,6 +61,7 @@ mod tests {
     use async_trait::async_trait;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     // Mock backend for testing
     #[derive(Clone)]
@@ -251,10 +242,10 @@ mod tests {
     async fn test_add_with_timeout() {
         let backend = MockBackend::new();
         let queue = Queue::new(backend.clone(), "test-queue");
-        let job = Job::new(json!({"task": "timeout-test"}));
         let timeout = Duration::from_secs(30);
+        let job = Job::new(json!({"task": "timeout-test"})).with_timeout(timeout);
 
-        let result = queue.add_with_timeout(job.clone(), timeout).await;
+        let result = queue.add(job.clone()).await;
         assert!(result.is_ok());
 
         let operations = backend.get_operations();
@@ -274,77 +265,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_add_with_options_no_delay() {
-        let backend = MockBackend::new();
-        let queue = Queue::new(backend.clone(), "test-queue");
-        let job = Job::new(json!({"task": "options-test"}));
-        let timeout = Duration::from_secs(15);
-        let options = JobOptions {
-            delay: None,
-            timeout: Some(timeout),
-        };
-
-        let result = queue.add_with_options(job.clone(), options).await;
-        assert!(result.is_ok());
-
-        let operations = backend.get_operations();
-        assert_eq!(operations.len(), 1);
-
-        match &operations[0] {
-            Operation::Add {
-                queue,
-                job: recorded_job,
-            } => {
-                assert_eq!(queue, "test-queue");
-                assert_eq!(recorded_job.timeout, Some(timeout));
-            }
-            _ => panic!("Expected Add operation"),
-        }
-    }
-
-    #[tokio::test]
     async fn test_add_with_options_with_delay() {
         let backend = MockBackend::new();
         let queue = Queue::new(backend.clone(), "test-queue");
-        let job = Job::new(json!({"task": "delayed-test"}));
         let delay = Duration::from_secs(5);
         let timeout = Duration::from_secs(20);
-        let options = JobOptions {
-            delay: Some(delay),
-            timeout: Some(timeout),
-        };
+        let job = Job::new(json!({"task": "delayed-test"})).with_timeout(timeout);
+        let options = JobOptions { delay: Some(delay) };
 
         let result = queue.add_with_options(job.clone(), options).await;
-        assert!(result.is_ok());
-
-        let operations = backend.get_operations();
-        assert_eq!(operations.len(), 1);
-
-        match &operations[0] {
-            Operation::AddDelayed {
-                queue,
-                job: recorded_job,
-                delay: recorded_delay,
-            } => {
-                assert_eq!(queue, "test-queue");
-                assert_eq!(recorded_job.timeout, Some(timeout));
-                assert_eq!(*recorded_delay, delay);
-            }
-            _ => panic!("Expected AddDelayed operation"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_add_delayed_with_timeout() {
-        let backend = MockBackend::new();
-        let queue = Queue::new(backend.clone(), "test-queue");
-        let job = Job::new(json!({"task": "delayed-timeout-test"}));
-        let delay = Duration::from_secs(10);
-        let timeout = Duration::from_secs(60);
-
-        let result = queue
-            .add_delayed_with_timeout(job.clone(), delay, timeout)
-            .await;
         assert!(result.is_ok());
 
         let operations = backend.get_operations();
@@ -370,10 +299,7 @@ mod tests {
         let queue = Queue::new(backend.clone(), "test-queue");
         let job = Job::new(json!({"task": "only-delay-test"}));
         let delay = Duration::from_secs(3);
-        let options = JobOptions {
-            delay: Some(delay),
-            timeout: None,
-        };
+        let options = JobOptions { delay: Some(delay) };
 
         let result = queue.add_with_options(job.clone(), options).await;
         assert!(result.is_ok());
@@ -402,10 +328,10 @@ mod tests {
 
         // Add multiple jobs
         let job1 = Job::new(json!({"task": "first"}));
-        let job2 = Job::new(json!({"task": "second"}));
+        let job2 = Job::new(json!({"task": "second"})).with_timeout(Duration::from_secs(10));
 
         let _ = queue.add(job1).await;
-        let _ = queue.add_with_timeout(job2, Duration::from_secs(10)).await;
+        let _ = queue.add(job2).await;
 
         let operations = backend.get_operations();
         assert_eq!(operations.len(), 2);

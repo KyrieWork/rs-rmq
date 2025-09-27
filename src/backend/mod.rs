@@ -1,5 +1,6 @@
+use crate::QueueConfig;
 use crate::core::error::Result;
-use crate::job::{Job, QueueConfig};
+use crate::job::Job;
 use async_trait::async_trait;
 use std::time::Duration;
 

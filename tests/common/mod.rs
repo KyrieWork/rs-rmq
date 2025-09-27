@@ -40,14 +40,12 @@ pub fn create_test_job(task: &str) -> Job {
 
 /// Create a test job with timeout
 pub fn create_test_job_with_timeout(task: &str, timeout: Duration) -> Job {
-    Job::with_timeout(
-        json!({
-            "task": task,
-            "id": Uuid::new_v4().to_string(),
-            "timestamp": chrono::Utc::now().timestamp()
-        }),
-        timeout,
-    )
+    Job::new(json!({
+        "task": task,
+        "id": Uuid::new_v4().to_string(),
+        "timestamp": chrono::Utc::now().timestamp()
+    }))
+    .with_timeout(timeout)
 }
 
 /// Generate unique queue name for test isolation

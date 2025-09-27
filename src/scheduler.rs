@@ -41,9 +41,10 @@ impl<B: QueueBackend + Send + Sync + 'static> DelayedJobScheduler<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::QueueConfig;
     use crate::backend::QueueBackend;
     use crate::core::error::Result;
-    use crate::job::{Job, QueueConfig};
+    use crate::job::Job;
     use async_trait::async_trait;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

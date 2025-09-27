@@ -45,13 +45,9 @@ impl Job {
         }
     }
 
-    pub fn with_timeout(payload: serde_json::Value, timeout: Duration) -> Self {
-        Job {
-            id: Uuid::new_v4().to_string(),
-            payload,
-            attempts: 0,
-            timeout: Some(timeout),
-        }
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
     }
 
     pub fn increment_attempts(&mut self) {
@@ -62,32 +58,11 @@ impl Job {
 #[derive(Debug, Clone)]
 pub struct JobOptions {
     pub delay: Option<Duration>,
-    pub timeout: Option<Duration>,
 }
 
 impl Default for JobOptions {
     fn default() -> Self {
-        Self {
-            delay: None,
-            timeout: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct QueueConfig {
-    pub remove_on_complete: bool,
-    pub max_length: u32,
-    pub approximate_trim: bool,
-}
-
-impl Default for QueueConfig {
-    fn default() -> Self {
-        Self {
-            remove_on_complete: true,
-            max_length: 0,
-            approximate_trim: true,
-        }
+        Self { delay: None }
     }
 }
 
@@ -112,7 +87,7 @@ mod tests {
     fn test_job_with_timeout() {
         let payload = json!({"task": "process_data"});
         let timeout = Duration::from_secs(30);
-        let job = Job::with_timeout(payload.clone(), timeout);
+        let job = Job::new(payload.clone()).with_timeout(timeout);
 
         assert!(!job.id.is_empty());
         assert_eq!(job.payload, payload);
@@ -144,7 +119,7 @@ mod tests {
 
         // Test Some(Duration) serialization
         let timeout = Duration::from_millis(5000);
-        let job_with_timeout = Job::with_timeout(json!({"test": "data"}), timeout);
+        let job_with_timeout = Job::new(json!({"test": "data"})).with_timeout(timeout);
         let serialized = serde_json::to_string(&job_with_timeout).unwrap();
         let deserialized: Job = serde_json::from_str(&serialized).unwrap();
         assert_eq!(deserialized.timeout, Some(timeout));
@@ -162,7 +137,7 @@ mod tests {
         ];
 
         for original_duration in durations {
-            let job = Job::with_timeout(json!({"test": true}), original_duration);
+            let job = Job::new(json!({"test": true})).with_timeout(original_duration);
             let serialized = serde_json::to_string(&job).unwrap();
             let deserialized: Job = serde_json::from_str(&serialized).unwrap();
 
@@ -174,26 +149,18 @@ mod tests {
     fn test_job_options_default() {
         let options = JobOptions::default();
         assert_eq!(options.delay, None);
-        assert_eq!(options.timeout, None);
     }
 
     #[test]
     fn test_job_options_with_values() {
         let delay = Duration::from_secs(5);
-        let timeout = Duration::from_secs(30);
-
-        let options = JobOptions {
-            delay: Some(delay),
-            timeout: Some(timeout),
-        };
-
+        let options = JobOptions { delay: Some(delay) };
         assert_eq!(options.delay, Some(delay));
-        assert_eq!(options.timeout, Some(timeout));
     }
 
     #[test]
     fn test_job_clone() {
-        let job = Job::with_timeout(json!({"data": "test"}), Duration::from_secs(10));
+        let job = Job::new(json!({"data": "test"})).with_timeout(Duration::from_secs(10));
         let cloned = job.clone();
 
         assert_eq!(job.id, cloned.id);
