@@ -1,5 +1,5 @@
 use rs_rmq::{
-    Job, Queue, Worker, backend::redis::RedisBackend, backoff::Backoff,
+    Job, Queue, Worker, WorkerConfig, backend::redis::RedisBackend, backoff::Backoff,
     scheduler::DelayedJobScheduler,
 };
 use serde_json::json;
@@ -26,13 +26,14 @@ async fn main() -> anyhow::Result<()> {
         scheduler.run().await.unwrap();
     });
 
-    let worker = Worker::new(redis_backend.clone(), queue_name)
+    let worker_config = WorkerConfig::default()
         .with_max_retries(2)
         .with_backoff(Backoff::Exponential {
             base: Duration::from_secs(2),
             factor: 2,
         })
-        .with_job_timeout(Duration::from_secs(15)); // Custom timeout for this worker
+        .with_job_timeout(Duration::from_secs(15));
+    let worker = Worker::new(redis_backend.clone(), queue_name).with_config(worker_config);
     worker
         .process(|job| async move {
             if job.attempts < 2 {

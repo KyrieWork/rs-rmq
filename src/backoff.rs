@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Backoff {
     Fixed(Duration),
     Exponential { base: Duration, factor: u32 },

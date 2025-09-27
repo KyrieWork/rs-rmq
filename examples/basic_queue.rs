@@ -1,4 +1,4 @@
-use rs_rmq::{Job, Queue, Worker, backend::redis::RedisBackend};
+use rs_rmq::{Job, Queue, Worker, WorkerConfig, backend::redis::RedisBackend};
 use serde_json::json;
 use tracing;
 use tracing_subscriber;
@@ -15,8 +15,8 @@ async fn main() -> anyhow::Result<()> {
             json!({"task": "send_email", "to": "user@example.com"}),
         ))
         .await?;
-
-    let worker = Worker::new(redis_backend.clone(), queue_name).with_max_retries(2);
+    let worker_config = WorkerConfig::default().with_max_retries(2);
+    let worker = Worker::new(redis_backend.clone(), queue_name).with_config(worker_config);
     worker
         .process(|job| async move {
             if job.attempts < 2 {

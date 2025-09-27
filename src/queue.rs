@@ -2,7 +2,7 @@ use crate::backend::QueueBackend;
 use crate::core::error::Result;
 use crate::job::{Job, JobOptions};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct QueueConfig {
     pub remove_on_complete: bool,
     pub max_length: u32,

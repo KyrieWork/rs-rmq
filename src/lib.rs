@@ -6,8 +6,6 @@ pub mod queue;
 pub mod scheduler;
 pub mod worker;
 
-pub use job::Job;
-pub use job::JobOptions;
-pub use queue::QueueConfig;
-pub use queue::Queue;
-pub use worker::Worker;
+pub use job::{Job, JobOptions};
+pub use queue::{Queue, QueueConfig};
+pub use worker::{Worker, WorkerConfig};

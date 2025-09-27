@@ -19,7 +19,9 @@ async fn test_remove_on_complete_enabled() {
     };
 
     let queue = Queue::new(backend.clone(), queue_name).with_config(config.clone());
-    let worker = Worker::new(backend.clone(), queue_name).with_config(config);
+    let mut worker = Worker::new(backend.clone(), queue_name);
+    let worker_config = worker.config.clone();
+    worker = worker.with_config(worker_config.with_queue_config(config));
 
     let job = create_test_job("remove_on_complete_test");
     let _ = queue.add(job).await;
@@ -70,7 +72,9 @@ async fn test_remove_on_complete_disabled() {
     };
 
     let queue = Queue::new(backend.clone(), queue_name).with_config(config.clone());
-    let worker = Worker::new(backend.clone(), queue_name).with_config(config);
+    let mut worker = Worker::new(backend.clone(), queue_name);
+    let worker_config = worker.config.clone();
+    worker = worker.with_config(worker_config.with_queue_config(config));
 
     let job = create_test_job("keep_on_complete_test");
     let _ = queue.add(job).await;
@@ -202,9 +206,9 @@ async fn test_worker_with_multiple_config_options() {
     };
 
     let queue = Queue::new(backend.clone(), queue_name).with_config(config.clone());
-    let worker = Worker::new(backend.clone(), queue_name)
-        .with_config(config)
-        .with_max_retries(2);
+    let mut worker = Worker::new(backend.clone(), queue_name);
+    let worker_config = worker.config.clone().with_max_retries(2);
+    worker = worker.with_config(worker_config.with_queue_config(config));
 
     let job = create_test_job("multi_config_worker_test");
     let _ = queue.add(job).await;
@@ -250,9 +254,9 @@ async fn test_failed_job_not_removed() {
     };
 
     let queue = Queue::new(backend.clone(), queue_name).with_config(config.clone());
-    let worker = Worker::new(backend.clone(), queue_name)
-        .with_config(config)
-        .with_max_retries(1);
+    let mut worker = Worker::new(backend.clone(), queue_name);
+    let worker_config = worker.config.clone().with_max_retries(1);
+    worker = worker.with_config(worker_config.with_queue_config(config));
 
     let job = create_test_job("failing_job_test");
     let _ = queue.add(job).await;
