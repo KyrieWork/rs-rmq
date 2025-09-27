@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 description = "A simple and reliable message queue library for Rust, inspired by BullMQ."
 license = "MIT"
+authors = ["LinKenCong"]
+readme = "README.md"
+keywords = ["queue", "message", "redis", "async", "job"]
+categories = ["asynchronous", "database"]
+exclude = ["target/", ".git/", "*.tmp"]
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
