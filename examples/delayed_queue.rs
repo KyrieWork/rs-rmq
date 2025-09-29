@@ -1,5 +1,5 @@
 use rs_rmq::{
-    Job, JobOptions, Queue, Worker, backend::redis::RedisBackend, scheduler::DelayedJobScheduler,
+    Job, JobOptions, Queue, Worker, backend::redis::RedisBackend, scheduler::JobScheduler,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -18,12 +18,12 @@ async fn main() -> anyhow::Result<()> {
             Job::new(json!({"task": "send_email", "to": "user@example.com"})),
             JobOptions {
                 delay: Some(Duration::from_secs(5)),
+                repeat: None,
             },
         )
         .await?;
 
-    let scheduler =
-        DelayedJobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
+    let scheduler = JobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
     tokio::spawn(async move {
         scheduler.run().await.unwrap();
     });

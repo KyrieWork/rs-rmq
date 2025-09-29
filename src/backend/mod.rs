@@ -20,6 +20,18 @@ pub trait QueueBackend: Send + Sync {
     async fn ack(&self, queue: &str, group: &str, msg_id: &str) -> Result<()>;
     async fn remove(&self, queue: &str, msg_id: &str) -> Result<()>;
     async fn move_to_dlq(&self, dlq: &str, job: Job) -> Result<()>;
+
+    async fn add_repeatable(
+        &self,
+        queue: &str,
+        job: Job,
+        cron: &str,
+        timezone: Option<&str>,
+    ) -> Result<String>;
+    async fn remove_repeatable(&self, queue: &str, repeat_key: &str) -> Result<bool>;
+    async fn transfer_repeatable_jobs(&self, queue: &str) -> Result<usize>;
+
+    async fn remove_delayed_job(&self, queue: &str, job_id: &str) -> Result<bool>;
 }
 
 pub mod redis;

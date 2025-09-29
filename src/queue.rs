@@ -1,6 +1,6 @@
 use crate::backend::QueueBackend;
-use crate::core::error::Result;
-use crate::job::{Job, JobOptions};
+use crate::core::error::{QueueError, Result};
+use crate::job::{Job, JobOptions, RepeatOptions};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueueConfig {
@@ -45,12 +45,57 @@ impl<B: QueueBackend + Send + Sync + 'static> Queue<B> {
             .await
     }
 
-    pub async fn add_with_options(&self, job: Job, options: JobOptions) -> Result<()> {
-        if let Some(delay) = options.delay {
-            self.backend.add_delayed(&self.name, job, delay).await
-        } else {
-            self.backend.add(&self.name, job).await
+    pub async fn add_with_options(&self, job: Job, options: JobOptions) -> Result<String> {
+        match (options.delay, options.repeat) {
+            (Some(delay), None) => {
+                // Pure delay task
+                let job_id = job.id.clone();
+                self.backend.add_delayed(&self.name, job, delay).await?;
+                Ok(job_id)
+            }
+            (None, Some(repeat)) => {
+                // Repeat task
+                self.backend
+                    .add_repeatable(&self.name, job, &repeat.cron, repeat.timezone.as_deref())
+                    .await
+            }
+            (Some(_), Some(_)) => Err(QueueError::Other(
+                "Cannot specify both delay and repeat options".to_string(),
+            )),
+            (None, None) => {
+                // Immediate task
+                let job_id = job.id.clone();
+                self.backend
+                    .add_with_config(&self.name, job, &self.config)
+                    .await?;
+                Ok(job_id)
+            }
         }
+    }
+
+    pub async fn add_repeatable_job(&self, job: Job, options: RepeatOptions) -> Result<String> {
+        self.backend
+            .add_repeatable(&self.name, job, &options.cron, options.timezone.as_deref())
+            .await
+    }
+
+    pub async fn remove_repeatable(&self, repeat_key: &str) -> Result<bool> {
+        self.backend.remove_repeatable(&self.name, repeat_key).await
+    }
+
+    pub async fn add_cron_job(
+        &self,
+        job: Job,
+        cron: &str,
+        timezone: Option<&str>,
+    ) -> Result<String> {
+        self.backend
+            .add_repeatable(&self.name, job, cron, timezone)
+            .await
+    }
+
+    pub async fn remove_delayed(&self, job_id: &str) -> Result<bool> {
+        self.backend.remove_delayed_job(&self.name, job_id).await
     }
 }
 
@@ -101,6 +146,24 @@ mod tests {
         MoveToDlq {
             dlq: String,
             job: Job,
+        },
+        AddRepeatable {
+            queue: String,
+            job: Job,
+            cron: String,
+            timezone: Option<String>,
+        },
+        RemoveRepeatable {
+            queue: String,
+            repeat_key: String,
+        },
+        TransferRepeatableJobs {
+            queue: String,
+            count: usize,
+        },
+        RemoveDelayedJob {
+            queue: String,
+            job_id: String,
         },
     }
 
@@ -202,6 +265,47 @@ mod tests {
             });
             Ok(())
         }
+
+        // Repeat task management method
+        async fn add_repeatable(
+            &self,
+            queue: &str,
+            job: Job,
+            cron: &str,
+            timezone: Option<&str>,
+        ) -> Result<String> {
+            self.record_operation(Operation::AddRepeatable {
+                queue: queue.to_string(),
+                job,
+                cron: cron.to_string(),
+                timezone: timezone.map(|s| s.to_string()),
+            });
+            Ok("test_repeat_key".to_string())
+        }
+
+        async fn remove_repeatable(&self, queue: &str, repeat_key: &str) -> Result<bool> {
+            self.record_operation(Operation::RemoveRepeatable {
+                queue: queue.to_string(),
+                repeat_key: repeat_key.to_string(),
+            });
+            Ok(true)
+        }
+
+        async fn transfer_repeatable_jobs(&self, queue: &str) -> Result<usize> {
+            self.record_operation(Operation::TransferRepeatableJobs {
+                queue: queue.to_string(),
+                count: 0,
+            });
+            Ok(0)
+        }
+
+        async fn remove_delayed_job(&self, queue: &str, job_id: &str) -> Result<bool> {
+            self.record_operation(Operation::RemoveDelayedJob {
+                queue: queue.to_string(),
+                job_id: job_id.to_string(),
+            });
+            Ok(true)
+        }
     }
 
     #[tokio::test]
@@ -271,10 +375,14 @@ mod tests {
         let delay = Duration::from_secs(5);
         let timeout = Duration::from_secs(20);
         let job = Job::new(json!({"task": "delayed-test"})).with_timeout(timeout);
-        let options = JobOptions { delay: Some(delay) };
+        let options = JobOptions {
+            delay: Some(delay),
+            repeat: None,
+        };
 
         let result = queue.add_with_options(job.clone(), options).await;
         assert!(result.is_ok());
+        assert_eq!(result.unwrap(), job.id);
 
         let operations = backend.get_operations();
         assert_eq!(operations.len(), 1);
@@ -299,10 +407,14 @@ mod tests {
         let queue = Queue::new(backend.clone(), "test-queue");
         let job = Job::new(json!({"task": "only-delay-test"}));
         let delay = Duration::from_secs(3);
-        let options = JobOptions { delay: Some(delay) };
+        let options = JobOptions {
+            delay: Some(delay),
+            repeat: None,
+        };
 
         let result = queue.add_with_options(job.clone(), options).await;
         assert!(result.is_ok());
+        assert_eq!(result.unwrap(), job.id);
 
         let operations = backend.get_operations();
         assert_eq!(operations.len(), 1);
@@ -339,5 +451,110 @@ mod tests {
         // Check that both operations were recorded
         assert!(matches!(operations[0], Operation::Add { .. }));
         assert!(matches!(operations[1], Operation::Add { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_add_with_options_repeat() {
+        let backend = MockBackend::new();
+        let queue = Queue::new(backend.clone(), "test-queue");
+        let job = Job::new(json!({"task": "repeat-test"}));
+        let repeat = RepeatOptions::new("0 9 * * *").with_timezone("Asia/Shanghai");
+        let options = JobOptions {
+            delay: None,
+            repeat: Some(repeat.clone()),
+        };
+
+        let result = queue.add_with_options(job.clone(), options).await;
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), "test_repeat_key");
+
+        let operations = backend.get_operations();
+        assert_eq!(operations.len(), 1);
+
+        match &operations[0] {
+            Operation::AddRepeatable {
+                queue: queue_name,
+                job: recorded_job,
+                cron,
+                timezone,
+            } => {
+                assert_eq!(queue_name, "test-queue");
+                assert_eq!(recorded_job.id, job.id);
+                assert_eq!(cron, "0 9 * * *");
+                assert_eq!(timezone, &Some("Asia/Shanghai".to_string()));
+            }
+            _ => panic!("Expected AddRepeatable operation"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_add_with_options_both_delay_and_repeat() {
+        let backend = MockBackend::new();
+        let queue = Queue::new(backend.clone(), "test-queue");
+        let job = Job::new(json!({"task": "conflict-test"}));
+        let repeat = RepeatOptions::new("0 9 * * *");
+        let options = JobOptions {
+            delay: Some(Duration::from_secs(5)),
+            repeat: Some(repeat),
+        };
+
+        let result = queue.add_with_options(job.clone(), options).await;
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Cannot specify both delay and repeat")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_remove_repeatable() {
+        let backend = MockBackend::new();
+        let queue = Queue::new(backend.clone(), "test-queue");
+        let repeat_key = "test_repeat_key";
+
+        let result = queue.remove_repeatable(repeat_key).await;
+        assert!(result.is_ok());
+        assert!(result.unwrap());
+
+        let operations = backend.get_operations();
+        assert_eq!(operations.len(), 1);
+
+        match &operations[0] {
+            Operation::RemoveRepeatable {
+                queue: queue_name,
+                repeat_key: recorded_key,
+            } => {
+                assert_eq!(queue_name, "test-queue");
+                assert_eq!(recorded_key, repeat_key);
+            }
+            _ => panic!("Expected RemoveRepeatable operation"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_remove_delayed() {
+        let backend = MockBackend::new();
+        let queue = Queue::new(backend.clone(), "test-queue");
+        let job_id = "test_job_id";
+
+        let result = queue.remove_delayed(job_id).await;
+        assert!(result.is_ok());
+        assert!(result.unwrap());
+
+        let operations = backend.get_operations();
+        assert_eq!(operations.len(), 1);
+
+        match &operations[0] {
+            Operation::RemoveDelayedJob {
+                queue: queue_name,
+                job_id: recorded_id,
+            } => {
+                assert_eq!(queue_name, "test-queue");
+                assert_eq!(recorded_id, job_id);
+            }
+            _ => panic!("Expected RemoveDelayedJob operation"),
+        }
     }
 }

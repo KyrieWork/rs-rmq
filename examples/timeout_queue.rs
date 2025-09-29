@@ -1,6 +1,6 @@
 use rs_rmq::{
     Job, JobOptions, Queue, Worker, WorkerConfig, backend::redis::RedisBackend,
-    scheduler::DelayedJobScheduler,
+    scheduler::JobScheduler,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -27,7 +27,8 @@ async fn main() -> anyhow::Result<()> {
         .add_with_options(
             Job::new(json!({"task": "delayed_timeout_task", "id": 2})).with_timeout(Duration::from_secs(3)),
             JobOptions {
-                delay: Some(Duration::from_secs(2))
+                delay: Some(Duration::from_secs(2)),
+                repeat: None,
             },
         )
         .await?;
@@ -39,7 +40,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Start delayed job scheduler
     let scheduler =
-        DelayedJobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
+        JobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
     tokio::spawn(async move {
         scheduler.run().await.unwrap();
     });

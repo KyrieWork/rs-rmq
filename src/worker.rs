@@ -311,6 +311,28 @@ mod tests {
         async fn move_to_dlq(&self, _dlq: &str, _job: Job) -> Result<()> {
             Ok(())
         }
+
+        async fn add_repeatable(
+            &self,
+            _queue: &str,
+            _job: Job,
+            _cron: &str,
+            _timezone: Option<&str>,
+        ) -> Result<String> {
+            Ok("test_repeat_key".to_string())
+        }
+
+        async fn remove_repeatable(&self, _queue: &str, _repeat_key: &str) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn transfer_repeatable_jobs(&self, _queue: &str) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn remove_delayed_job(&self, _queue: &str, _job_id: &str) -> Result<bool> {
+            Ok(true)
+        }
     }
 
     #[test]
