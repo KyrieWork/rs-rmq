@@ -71,6 +71,7 @@ where
 }
 
 /// Cleanup Redis data for a queue
+#[allow(dead_code)]
 pub async fn cleanup_redis_data(
     backend: &RedisBackend,
     queue_name: &str,
