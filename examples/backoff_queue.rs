@@ -20,8 +20,7 @@ async fn main() -> anyhow::Result<()> {
         ))
         .await?;
 
-    let scheduler =
-        JobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
+    let scheduler = JobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
     tokio::spawn(async move {
         scheduler.run().await.unwrap();
     });

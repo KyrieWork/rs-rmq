@@ -14,18 +14,17 @@ async fn main() -> anyhow::Result<()> {
 
     tracing_subscriber::fmt::init();
     let queue = Queue::new(redis_backend.clone(), queue_name);
-    
+
     // Example 1: Job with custom timeout (5 seconds)
     queue
-        .add(
-            Job::new(json!({"task": "quick_task", "id": 1})).with_timeout(Duration::from_secs(5)),
-        )
+        .add(Job::new(json!({"task": "quick_task", "id": 1})).with_timeout(Duration::from_secs(5)))
         .await?;
 
     // Example 2: Job using JobOptions with both delay and timeout
     queue
         .add_with_options(
-            Job::new(json!({"task": "delayed_timeout_task", "id": 2})).with_timeout(Duration::from_secs(3)),
+            Job::new(json!({"task": "delayed_timeout_task", "id": 2}))
+                .with_timeout(Duration::from_secs(3)),
             JobOptions {
                 delay: Some(Duration::from_secs(2)),
                 repeat: None,
@@ -39,21 +38,21 @@ async fn main() -> anyhow::Result<()> {
         .await?;
 
     // Start delayed job scheduler
-    let scheduler =
-        JobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
+    let scheduler = JobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
     tokio::spawn(async move {
         scheduler.run().await.unwrap();
     });
 
     // Configure worker with custom default timeout (10 seconds)
-    let worker_config = WorkerConfig::default().with_max_retries(2).with_job_timeout(Duration::from_secs(10));
-    let worker = Worker::new(redis_backend.clone(), queue_name)
-        .with_config(worker_config);
+    let worker_config = WorkerConfig::default()
+        .with_max_retries(2)
+        .with_job_timeout(Duration::from_secs(10));
+    let worker = Worker::new(redis_backend.clone(), queue_name).with_config(worker_config);
 
     worker
         .process(|job| async move {
             let task_id = job.payload["id"].as_u64().unwrap_or(0);
-            
+
             match task_id {
                 1 => {
                     // This task will complete within 5-second timeout
