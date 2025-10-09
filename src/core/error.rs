@@ -81,7 +81,7 @@ mod tests {
     fn test_result_type() {
         // Test the Result type alias
         let success: Result<i32> = Ok(42);
-        assert_eq!(success.unwrap(), 42);
+        assert!(matches!(success, Ok(42)));
 
         let failure: Result<i32> = Err(QueueError::Timeout);
         assert!(failure.is_err());

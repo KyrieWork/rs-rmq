@@ -3,8 +3,6 @@ use rs_rmq::{
 };
 use serde_json::json;
 use std::time::Duration;
-use tracing;
-use tracing_subscriber;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

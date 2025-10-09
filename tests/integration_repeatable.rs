@@ -7,7 +7,6 @@ use rs_rmq::{
 };
 use serde_json::json;
 use std::time::Duration;
-use tracing_subscriber;
 
 #[tokio::test]
 async fn test_repeatable_job_execution() {

@@ -188,9 +188,9 @@ async fn test_max_length_with_approximate_trim() {
 async fn test_queue_config_default_values() {
     let config = QueueConfig::default();
 
-    assert_eq!(config.remove_on_complete, true);
+    assert!(config.remove_on_complete);
     assert_eq!(config.max_length, 0);
-    assert_eq!(config.approximate_trim, true);
+    assert!(config.approximate_trim);
 }
 
 #[tokio::test]

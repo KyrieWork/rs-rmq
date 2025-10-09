@@ -32,70 +32,64 @@ impl RedisBackend {
         match value {
             redis::Value::Array(values) if !values.is_empty() => {
                 // 格式: [[stream_name, [[msg_id, [field, value, ...]]]]]
-                if let redis::Value::Array(streams) = &values[0] {
-                    if streams.len() >= 2 {
-                        if let redis::Value::Array(entries) = &streams[1] {
-                            if !entries.is_empty() {
-                                if let redis::Value::Array(msg) = &entries[0] {
-                                    let msg_id = match &msg[0] {
-                                        redis::Value::BulkString(b) => {
-                                            String::from_utf8_lossy(b).to_string()
-                                        }
-                                        _ => return Ok(None),
-                                    };
+                if let redis::Value::Array(streams) = &values[0]
+                    && streams.len() >= 2
+                    && let redis::Value::Array(entries) = &streams[1]
+                    && !entries.is_empty()
+                    && let redis::Value::Array(msg) = &entries[0]
+                {
+                    let msg_id = match &msg[0] {
+                        redis::Value::BulkString(b) => String::from_utf8_lossy(b).to_string(),
+                        _ => return Ok(None),
+                    };
 
-                                    let mut id = None;
-                                    let mut payload = None;
-                                    let mut attempts: u32 = 0;
-                                    let mut timeout_str = None;
+                    let mut id = None;
+                    let mut payload = None;
+                    let mut attempts: u32 = 0;
+                    let mut timeout_str = None;
 
-                                    if let redis::Value::Array(fields) = &msg[1] {
-                                        let iter = fields.chunks(2);
-                                        for chunk in iter {
-                                            if let [
-                                                redis::Value::BulkString(field),
-                                                redis::Value::BulkString(val),
-                                            ] = chunk
-                                            {
-                                                let field_str = String::from_utf8_lossy(field);
-                                                let val_str = String::from_utf8_lossy(val);
+                    if let redis::Value::Array(fields) = &msg[1] {
+                        let iter = fields.chunks(2);
+                        for chunk in iter {
+                            if let [
+                                redis::Value::BulkString(field),
+                                redis::Value::BulkString(val),
+                            ] = chunk
+                            {
+                                let field_str = String::from_utf8_lossy(field);
+                                let val_str = String::from_utf8_lossy(val);
 
-                                                if field_str == "id" {
-                                                    id = Some(val_str.to_string());
-                                                } else if field_str == "payload" {
-                                                    payload = Some(val_str.to_string());
-                                                } else if field_str == "attempts" {
-                                                    attempts = val_str.parse::<u32>().unwrap_or(0);
-                                                } else if field_str == "timeout" {
-                                                    timeout_str = Some(val_str.to_string());
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    if let (Some(id), Some(payload)) = (id, payload) {
-                                        let json_val: serde_json::Value =
-                                            serde_json::from_str(&payload)?;
-
-                                        // Parse timeout from Redis field
-                                        let timeout = match timeout_str {
-                                            Some(ref ts) if ts != "null" => {
-                                                ts.parse::<u64>().ok().map(Duration::from_millis)
-                                            }
-                                            _ => None,
-                                        };
-
-                                        let job = Job {
-                                            id,
-                                            payload: json_val,
-                                            attempts,
-                                            timeout,
-                                        };
-                                        return Ok(Some((msg_id, job)));
-                                    }
+                                if field_str == "id" {
+                                    id = Some(val_str.to_string());
+                                } else if field_str == "payload" {
+                                    payload = Some(val_str.to_string());
+                                } else if field_str == "attempts" {
+                                    attempts = val_str.parse::<u32>().unwrap_or(0);
+                                } else if field_str == "timeout" {
+                                    timeout_str = Some(val_str.to_string());
                                 }
                             }
                         }
+                    }
+
+                    if let (Some(id), Some(payload)) = (id, payload) {
+                        let json_val: serde_json::Value = serde_json::from_str(&payload)?;
+
+                        // Parse timeout from Redis field
+                        let timeout = match timeout_str {
+                            Some(ref ts) if ts != "null" => {
+                                ts.parse::<u64>().ok().map(Duration::from_millis)
+                            }
+                            _ => None,
+                        };
+
+                        let job = Job {
+                            id,
+                            payload: json_val,
+                            attempts,
+                            timeout,
+                        };
+                        return Ok(Some((msg_id, job)));
                     }
                 }
                 Ok(None)
@@ -315,10 +309,10 @@ impl QueueBackend for RedisBackend {
             .await;
 
         // If the error contains "BUSYGROUP", it means the group already exists, so we ignore it
-        if let Err(e) = res {
-            if !e.to_string().contains("BUSYGROUP") {
-                return Err(e.into());
-            }
+        if let Err(e) = res
+            && !e.to_string().contains("BUSYGROUP")
+        {
+            return Err(e.into());
         }
         Ok(())
     }
@@ -481,28 +475,25 @@ impl QueueBackend for RedisBackend {
 
         // Reschedule the next execution for each executed repeatable task (consider time zone)
         for repeat_key in due_keys {
-            if let Ok(Some(template_json)) = self.get_repeat_template(queue, &repeat_key).await {
-                if let Ok(template) = serde_json::from_str::<serde_json::Value>(&template_json) {
-                    if let (Some(cron), timezone) =
-                        (template["cron"].as_str(), template["timezone"].as_str())
-                    {
-                        if let Ok(next_time) = self.calculate_next_cron_time(cron, timezone) {
-                            let _: () = redis::cmd("ZADD")
-                                .arg(format!("repeat_schedule:{}", queue))
-                                .arg(next_time.timestamp())
-                                .arg(&repeat_key)
-                                .query_async(&mut conn)
-                                .await?;
+            if let Ok(Some(template_json)) = self.get_repeat_template(queue, &repeat_key).await
+                && let Ok(template) = serde_json::from_str::<serde_json::Value>(&template_json)
+                && let (Some(cron), timezone) =
+                    (template["cron"].as_str(), template["timezone"].as_str())
+                && let Ok(next_time) = self.calculate_next_cron_time(cron, timezone)
+            {
+                let _: () = redis::cmd("ZADD")
+                    .arg(format!("repeat_schedule:{}", queue))
+                    .arg(next_time.timestamp())
+                    .arg(&repeat_key)
+                    .query_async(&mut conn)
+                    .await?;
 
-                            tracing::debug!(
-                                repeat_key = %repeat_key,
-                                next_execution = %next_time.format("%Y-%m-%d %H:%M:%S UTC"),
-                                timezone = ?timezone,
-                                "⏰ Rescheduled repeatable job"
-                            );
-                        }
-                    }
-                }
+                tracing::debug!(
+                    repeat_key = %repeat_key,
+                    next_execution = %next_time.format("%Y-%m-%d %H:%M:%S UTC"),
+                    timezone = ?timezone,
+                    "⏰ Rescheduled repeatable job"
+                );
             }
         }
 

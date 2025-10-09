@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 /// Setup Redis container for testing
 pub async fn setup_redis_container() -> (testcontainers::ContainerAsync<Redis>, String) {
-    let container = Redis::default()
+    let container = Redis
         .start()
         .await
         .expect("Failed to start Redis container");

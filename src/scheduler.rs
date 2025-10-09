@@ -251,10 +251,7 @@ mod tests {
             JobScheduler::new(backend.clone(), "test-queue", Duration::from_millis(100));
 
         // Spawn the scheduler in the background
-        let scheduler_handle = tokio::spawn({
-            let scheduler = scheduler;
-            async move { scheduler.run().await }
-        });
+        let scheduler_handle = tokio::spawn(async move { scheduler.run().await });
 
         // Wait a bit to let scheduler run at least once
         tokio::time::sleep(Duration::from_millis(150)).await;
