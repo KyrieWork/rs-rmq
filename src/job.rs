@@ -1,3 +1,4 @@
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use uuid::Uuid;
@@ -55,15 +56,41 @@ impl Job {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct JobOptions {
-    pub delay: Option<Duration>,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepeatOptions {
+    pub cron: String,
+    pub timezone: Option<String>,
 }
 
-impl Default for JobOptions {
-    fn default() -> Self {
-        Self { delay: None }
+impl RepeatOptions {
+    // Convenient constructor
+    pub fn new(cron: &str) -> Self {
+        Self {
+            cron: cron.to_string(),
+            timezone: None, // Default UTC
+        }
     }
+
+    pub fn with_timezone(mut self, timezone: &str) -> Self {
+        self.timezone = Some(timezone.to_string());
+        self
+    }
+
+    // Get time zone object
+    pub fn get_timezone(&self) -> Result<Tz, crate::core::error::QueueError> {
+        match &self.timezone {
+            Some(tz_str) => tz_str.parse::<Tz>().map_err(|e| {
+                crate::core::error::QueueError::Other(format!("Invalid timezone: {}", e))
+            }),
+            None => Ok(chrono_tz::UTC),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JobOptions {
+    pub delay: Option<Duration>,
+    pub repeat: Option<RepeatOptions>,
 }
 
 #[cfg(test)]
@@ -146,15 +173,12 @@ mod tests {
     }
 
     #[test]
-    fn test_job_options_default() {
-        let options = JobOptions::default();
-        assert_eq!(options.delay, None);
-    }
-
-    #[test]
     fn test_job_options_with_values() {
         let delay = Duration::from_secs(5);
-        let options = JobOptions { delay: Some(delay) };
+        let options = JobOptions {
+            delay: Some(delay),
+            repeat: None,
+        };
         assert_eq!(options.delay, Some(delay));
     }
 
@@ -167,5 +191,53 @@ mod tests {
         assert_eq!(job.payload, cloned.payload);
         assert_eq!(job.attempts, cloned.attempts);
         assert_eq!(job.timeout, cloned.timeout);
+    }
+
+    #[test]
+    fn test_repeat_options_new() {
+        let options = RepeatOptions::new("0 9 * * *");
+        assert_eq!(options.cron, "0 9 * * *");
+        assert_eq!(options.timezone, None);
+    }
+
+    #[test]
+    fn test_repeat_options_with_timezone() {
+        let options = RepeatOptions::new("0 9 * * *").with_timezone("Asia/Shanghai");
+        assert_eq!(options.cron, "0 9 * * *");
+        assert_eq!(options.timezone, Some("Asia/Shanghai".to_string()));
+    }
+
+    #[test]
+    fn test_repeat_options_get_timezone_valid() {
+        let options = RepeatOptions::new("0 9 * * *").with_timezone("Asia/Shanghai");
+        let tz_result = options.get_timezone();
+        assert!(tz_result.is_ok());
+    }
+
+    #[test]
+    fn test_repeat_options_get_timezone_utc_default() {
+        let options = RepeatOptions::new("0 9 * * *");
+        let tz_result = options.get_timezone();
+        assert!(tz_result.is_ok());
+        assert_eq!(tz_result.unwrap(), chrono_tz::UTC);
+    }
+
+    #[test]
+    fn test_job_options_default() {
+        let options = JobOptions::default();
+        assert_eq!(options.delay, None);
+        assert_eq!(options.repeat, None);
+    }
+
+    #[test]
+    fn test_job_options_with_repeat() {
+        let repeat = RepeatOptions::new("0 9 * * *").with_timezone("Asia/Shanghai");
+        let options = JobOptions {
+            delay: None,
+            repeat: Some(repeat.clone()),
+        };
+        assert_eq!(options.delay, None);
+        assert!(options.repeat.is_some());
+        assert_eq!(options.repeat.unwrap().cron, repeat.cron);
     }
 }

@@ -70,7 +70,10 @@ async fn test_queue_add_with_options_delay_only() {
     // Create job with delay option only
     let job = create_test_job("delay_only_job");
     let delay = Duration::from_millis(300);
-    let options = JobOptions { delay: Some(delay) };
+    let options = JobOptions {
+        delay: Some(delay),
+        repeat: None,
+    };
 
     let result = queue.add_with_options(job.clone(), options).await;
     assert!(result.is_ok());
@@ -107,7 +110,10 @@ async fn test_queue_add_with_options_both() {
     // Create job with both delay and timeout options
     let delay = Duration::from_millis(400);
     let timeout = Duration::from_secs(40);
-    let options = JobOptions { delay: Some(delay) };
+    let options = JobOptions {
+        delay: Some(delay),
+        repeat: None,
+    };
     let job = create_test_job("both_options_job").with_timeout(timeout);
 
     let result = queue.add_with_options(job.clone(), options).await;
@@ -164,7 +170,10 @@ async fn test_queue_multiple_jobs() {
     let _ = queue.add(job2.clone()).await;
 
     // Add with options (timeout only)
-    let options = JobOptions { delay: None };
+    let options = JobOptions {
+        delay: None,
+        repeat: None,
+    };
     let _ = queue.add_with_options(job3.clone(), options).await;
 
     // Verify all jobs are in queue

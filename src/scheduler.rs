@@ -4,13 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing;
 
-pub struct DelayedJobScheduler<B: QueueBackend + Send + Sync + 'static> {
+// Renamed unified scheduler
+pub struct JobScheduler<B: QueueBackend + Send + Sync + 'static> {
     backend: Arc<B>,
     queue: String,
     interval: Duration,
 }
 
-impl<B: QueueBackend + Send + Sync + 'static> DelayedJobScheduler<B> {
+impl<B: QueueBackend + Send + Sync + 'static> JobScheduler<B> {
     pub fn new(backend: B, queue: &str, interval: Duration) -> Self {
         Self {
             backend: Arc::new(backend),
@@ -20,12 +21,27 @@ impl<B: QueueBackend + Send + Sync + 'static> DelayedJobScheduler<B> {
     }
 
     pub async fn run(&self) -> Result<()> {
+        let mut ticker = tokio::time::interval(self.interval);
+
+        tracing::info!("🚀 Job scheduler started for queue: {}", self.queue);
+
         loop {
-            let moved = self.backend.transfer_due_jobs(&self.queue).await?;
-            if moved > 0 {
-                tracing::info!(jobs_moved = moved, queue = %self.queue, "⏰ Moved delayed jobs to queue");
+            ticker.tick().await;
+
+            // Process delayed tasks (existing logic)
+            let delayed_moved = self.backend.transfer_due_jobs(&self.queue).await?;
+
+            // Process repeatable tasks (new logic)
+            let repeatable_generated = self.backend.transfer_repeatable_jobs(&self.queue).await?;
+
+            if delayed_moved > 0 || repeatable_generated > 0 {
+                tracing::debug!(
+                    delayed = delayed_moved,
+                    repeatable = repeatable_generated,
+                    queue = %self.queue,
+                    "📋 Processed scheduled jobs"
+                );
             }
-            tokio::time::sleep(self.interval).await;
         }
     }
 
@@ -137,6 +153,29 @@ mod tests {
         async fn move_to_dlq(&self, _dlq: &str, _job: Job) -> Result<()> {
             Ok(())
         }
+
+        // Repeat task management method
+        async fn add_repeatable(
+            &self,
+            _queue: &str,
+            _job: Job,
+            _cron: &str,
+            _timezone: Option<&str>,
+        ) -> Result<String> {
+            Ok("test_repeat_key".to_string())
+        }
+
+        async fn remove_repeatable(&self, _queue: &str, _repeat_key: &str) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn transfer_repeatable_jobs(&self, _queue: &str) -> Result<usize> {
+            Ok(0) // Mock does not generate repeatable tasks
+        }
+
+        async fn remove_delayed_job(&self, _queue: &str, _job_id: &str) -> Result<bool> {
+            Ok(true)
+        }
     }
 
     #[test]
@@ -145,7 +184,7 @@ mod tests {
         let queue_name = "test-scheduler-queue";
         let interval = Duration::from_secs(5);
 
-        let scheduler = DelayedJobScheduler::new(backend, queue_name, interval);
+        let scheduler = JobScheduler::new(backend, queue_name, interval);
 
         assert_eq!(scheduler.queue_name(), queue_name);
         assert_eq!(scheduler.interval(), interval);
@@ -155,11 +194,9 @@ mod tests {
     fn test_scheduler_different_intervals() {
         let backend = MockSchedulerBackend::new();
 
-        let scheduler1 =
-            DelayedJobScheduler::new(backend.clone(), "queue1", Duration::from_secs(1));
-        let scheduler2 =
-            DelayedJobScheduler::new(backend.clone(), "queue2", Duration::from_millis(500));
-        let scheduler3 = DelayedJobScheduler::new(backend, "queue3", Duration::from_secs(60));
+        let scheduler1 = JobScheduler::new(backend.clone(), "queue1", Duration::from_secs(1));
+        let scheduler2 = JobScheduler::new(backend.clone(), "queue2", Duration::from_millis(500));
+        let scheduler3 = JobScheduler::new(backend, "queue3", Duration::from_secs(60));
 
         assert_eq!(scheduler1.interval(), Duration::from_secs(1));
         assert_eq!(scheduler2.interval(), Duration::from_millis(500));
@@ -170,11 +207,10 @@ mod tests {
     fn test_scheduler_different_queues() {
         let backend = MockSchedulerBackend::new();
 
-        let scheduler1 =
-            DelayedJobScheduler::new(backend.clone(), "emails", Duration::from_secs(10));
+        let scheduler1 = JobScheduler::new(backend.clone(), "emails", Duration::from_secs(10));
         let scheduler2 =
-            DelayedJobScheduler::new(backend.clone(), "notifications", Duration::from_secs(10));
-        let scheduler3 = DelayedJobScheduler::new(backend, "orders", Duration::from_secs(10));
+            JobScheduler::new(backend.clone(), "notifications", Duration::from_secs(10));
+        let scheduler3 = JobScheduler::new(backend, "orders", Duration::from_secs(10));
 
         assert_eq!(scheduler1.queue_name(), "emails");
         assert_eq!(scheduler2.queue_name(), "notifications");
@@ -187,12 +223,11 @@ mod tests {
 
         // Test very short interval
         let short_scheduler =
-            DelayedJobScheduler::new(backend.clone(), "fast-queue", Duration::from_millis(1));
+            JobScheduler::new(backend.clone(), "fast-queue", Duration::from_millis(1));
         assert_eq!(short_scheduler.interval(), Duration::from_millis(1));
 
         // Test very long interval
-        let long_scheduler =
-            DelayedJobScheduler::new(backend, "slow-queue", Duration::from_secs(3600));
+        let long_scheduler = JobScheduler::new(backend, "slow-queue", Duration::from_secs(3600));
         assert_eq!(long_scheduler.interval(), Duration::from_secs(3600));
     }
 
@@ -202,9 +237,8 @@ mod tests {
 
         // Test backend Arc sharing and queue name cloning
         let queue_name = String::from("test-queue");
-        let scheduler1 =
-            DelayedJobScheduler::new(backend.clone(), "queue1", Duration::from_secs(1));
-        let scheduler2 = DelayedJobScheduler::new(backend, &queue_name, Duration::from_secs(1));
+        let scheduler1 = JobScheduler::new(backend.clone(), "queue1", Duration::from_secs(1));
+        let scheduler2 = JobScheduler::new(backend, &queue_name, Duration::from_secs(1));
 
         assert_eq!(scheduler1.queue_name(), "queue1");
         assert_eq!(scheduler2.queue_name(), queue_name);
@@ -214,13 +248,10 @@ mod tests {
     async fn test_scheduler_single_transfer_call() {
         let backend = MockSchedulerBackend::new().with_transfer_result(5);
         let scheduler =
-            DelayedJobScheduler::new(backend.clone(), "test-queue", Duration::from_millis(100));
+            JobScheduler::new(backend.clone(), "test-queue", Duration::from_millis(100));
 
         // Spawn the scheduler in the background
-        let scheduler_handle = tokio::spawn({
-            let scheduler = scheduler;
-            async move { scheduler.run().await }
-        });
+        let scheduler_handle = tokio::spawn(async move { scheduler.run().await });
 
         // Wait a bit to let scheduler run at least once
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -236,7 +267,7 @@ mod tests {
     async fn test_scheduler_error_handling() {
         let backend = MockSchedulerBackend::new().with_failure(true);
         let scheduler =
-            DelayedJobScheduler::new(backend.clone(), "failing-queue", Duration::from_millis(50));
+            JobScheduler::new(backend.clone(), "failing-queue", Duration::from_millis(50));
 
         // Spawn the scheduler - it should stop when transfer fails
         let result = tokio::time::timeout(Duration::from_millis(200), scheduler.run()).await;

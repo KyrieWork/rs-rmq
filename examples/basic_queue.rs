@@ -1,7 +1,5 @@
 use rs_rmq::{Job, Queue, Worker, WorkerConfig, backend::redis::RedisBackend};
 use serde_json::json;
-use tracing;
-use tracing_subscriber;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

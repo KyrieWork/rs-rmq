@@ -11,6 +11,7 @@ A simple and reliable message queue library for Rust, inspired by BullMQ.
 - 🚀 **Async/await** support with Tokio
 - 🔄 **Job retries** with configurable backoff strategies
 - ⏱️ **Delayed jobs** scheduling
+- 🔁 **Repeatable jobs** with Cron expressions and timezone support
 - ⏰ **Job timeouts** with automatic handling
 - 🔧 **Configurable concurrency** for workers
 - 💀 **Dead Letter Queue (DLQ)** for failed jobs
@@ -97,7 +98,7 @@ Schedule jobs to run at a specific time in the future:
 ```rust
 use rs_rmq::{Job, JobOptions, Queue};
 use rs_rmq::backend::redis::RedisBackend;
-use rs_rmq::scheduler::DelayedJobScheduler;
+use rs_rmq::scheduler::JobScheduler;
 use serde_json::json;
 use std::time::Duration;
 
@@ -109,12 +110,13 @@ let queue = Queue::new(redis_backend.clone(), "delayed-queue");
 let job = Job::new(json!({"task": "send_reminder"}));
 let options = JobOptions {
     delay: Some(Duration::from_secs(3600)), // 1 hour delay
+    repeat: None,
 };
 
 queue.add_with_options(job, options).await?;
 
 // Start the scheduler to process delayed jobs
-let scheduler = DelayedJobScheduler::new(
+let scheduler = JobScheduler::new(
     redis_backend.clone(),
     "delayed-queue",
     Duration::from_secs(10) // Check interval
@@ -123,6 +125,86 @@ let scheduler = DelayedJobScheduler::new(
 tokio::spawn(async move {
     scheduler.run().await.unwrap();
 });
+```
+
+### Repeatable Jobs
+
+Schedule jobs to run repeatedly using Cron expressions with timezone support:
+
+```rust
+use rs_rmq::{Job, JobOptions, Queue, job::RepeatOptions};
+use rs_rmq::backend::redis::RedisBackend;
+use rs_rmq::scheduler::JobScheduler;
+use serde_json::json;
+use std::time::Duration;
+
+// Create backend and queue
+let redis_backend = RedisBackend::new("redis://127.0.0.1/");
+let queue = Queue::new(redis_backend.clone(), "repeatable-queue");
+
+// Add a repeatable job - daily at 9 AM Beijing time
+let job = Job::new(json!({
+    "task": "daily_report",
+    "description": "Generate daily business report"
+}));
+
+let repeat_options = RepeatOptions::new("0 0 9 * * *")  // Daily at 9 AM
+    .with_timezone("Asia/Shanghai");
+
+let options = JobOptions {
+    delay: None,
+    repeat: Some(repeat_options),
+};
+
+let repeat_key = queue.add_with_options(job, options).await?;
+println!("Repeatable job created with key: {}", repeat_key);
+
+// Start the scheduler to process repeatable jobs
+let scheduler = JobScheduler::new(
+    redis_backend.clone(),
+    "repeatable-queue",
+    Duration::from_secs(10) // Check interval
+);
+
+tokio::spawn(async move {
+    scheduler.run().await.unwrap();
+});
+
+// Remove repeatable job when no longer needed
+queue.remove_repeatable(&repeat_key).await?;
+```
+
+#### Cron Expression Examples
+
+```rust
+// Every minute
+RepeatOptions::new("0 * * * * *")
+
+// Every 5 minutes
+RepeatOptions::new("0 */5 * * * *")
+
+// Every hour at minute 0
+RepeatOptions::new("0 0 * * * *")
+
+// Daily at 9:30 AM
+RepeatOptions::new("0 30 9 * * *")
+
+// Weekly on Monday at 10 AM
+RepeatOptions::new("0 0 10 * * 1")
+
+// Monthly on the 1st at midnight
+RepeatOptions::new("0 0 0 1 * *")
+```
+
+#### Timezone Support
+
+```rust
+// Use specific timezone
+let repeat_options = RepeatOptions::new("0 0 9 * * *")
+    .with_timezone("America/New_York");
+
+// Default to UTC if no timezone specified
+let repeat_options = RepeatOptions::new("0 0 9 * * *");
 ```
 
 ### Job Timeouts
@@ -276,6 +358,7 @@ The repository includes several examples:
 
 - [`basic_queue.rs`](examples/basic_queue.rs) - Basic job processing
 - [`delayed_queue.rs`](examples/delayed_queue.rs) - Delayed job scheduling  
+- [`repeatable_queue.rs`](examples/repeatable_queue.rs) - Repeatable jobs with Cron expressions
 - [`timeout_queue.rs`](examples/timeout_queue.rs) - Job timeout handling
 - [`backoff_queue.rs`](examples/backoff_queue.rs) - Retry with backoff strategies
 

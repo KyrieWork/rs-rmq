@@ -56,6 +56,16 @@ impl WorkerConfig {
         self
     }
 }
+
+struct RetryContext<'a> {
+    queue: &'a str,
+    group: &'a str,
+    dlq_name: &'a str,
+    msg_id: &'a str,
+    config: &'a WorkerConfig,
+    reason: &'a str,
+}
+
 pub struct Worker<B: QueueBackend> {
     pub queue: String,
     pub group: String,
@@ -88,67 +98,71 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
     async fn handle_job_retry<Backend: QueueBackend>(
         job: Job,
         backend: &Backend,
-        queue: &str,
-        group: &str,
-        dlq_name: &str,
-        msg_id: &str,
-        config: &WorkerConfig,
-        reason: &str,
+        context: RetryContext<'_>,
     ) -> bool {
         // Note: job.increment_attempts() should be called by caller before this function
         // to maintain correct logging behavior
         let mut requeued = false;
 
-        if job.attempts > config.max_retries {
-            if backend.move_to_dlq(dlq_name, job.clone()).await.is_ok() {
+        if job.attempts > context.config.max_retries {
+            if backend
+                .move_to_dlq(context.dlq_name, job.clone())
+                .await
+                .is_ok()
+            {
                 requeued = true;
                 tracing::error!(
                     job_id = %job.id,
-                    max_attempts = config.max_retries,
-                    dlq = %dlq_name,
+                    max_attempts = context.config.max_retries,
+                    dlq = %context.dlq_name,
                     "💀 Job exceeded max retries after {}, moved to DLQ",
-                    reason
+                    context.reason
                 );
             }
-        } else {
-            if let Some(backoff) = &config.backoff {
-                let delay = backoff.compute_delay(job.attempts);
-                if backend.add_delayed(queue, job.clone(), delay).await.is_ok() {
-                    requeued = true;
-                    tracing::info!(
-                        job_id = %job.id,
-                        retry_delay = ?delay,
-                        attempt = job.attempts,
-                        "🔄 Job scheduled for retry after {} with backoff delay",
-                        reason
-                    );
-                }
-            } else if backend
-                .add_with_config(queue, job.clone(), &config.queue_config)
+        } else if let Some(backoff) = &context.config.backoff {
+            let delay = backoff.compute_delay(job.attempts);
+            if backend
+                .add_delayed(context.queue, job.clone(), delay)
                 .await
                 .is_ok()
             {
                 requeued = true;
                 tracing::info!(
                     job_id = %job.id,
+                    retry_delay = ?delay,
                     attempt = job.attempts,
-                    "🔄 Job scheduled for immediate retry after {}",
-                    reason
+                    "🔄 Job scheduled for retry after {} with backoff delay",
+                    context.reason
                 );
             }
+        } else if backend
+            .add_with_config(context.queue, job.clone(), &context.config.queue_config)
+            .await
+            .is_ok()
+        {
+            requeued = true;
+            tracing::info!(
+                job_id = %job.id,
+                attempt = job.attempts,
+                "🔄 Job scheduled for immediate retry after {}",
+                context.reason
+            );
         }
 
-        if requeued {
-            if backend.ack(queue, group, msg_id).await.is_ok() {
-                return true;
-            }
+        if requeued
+            && backend
+                .ack(context.queue, context.group, context.msg_id)
+                .await
+                .is_ok()
+        {
+            return true;
         }
 
         tracing::error!(
             job_id = %job.id,
             attempt = job.attempts,
             "❌ Failed to requeue job after {}, keeping it pending",
-            reason
+            context.reason
         );
         false
     }
@@ -178,7 +192,7 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                 let handler = handler.clone();
                 let config = self.config.clone();
 
-                let _ = tokio::spawn(async move {
+                let join_handle = tokio::spawn(async move {
                     let _permit = permit;
 
                     // Make job mutable for increment_attempts when needed
@@ -212,8 +226,16 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                             job.increment_attempts();
 
                             let _ = Self::handle_job_retry(
-                                job, &backend, &queue, &group, &dlq_name, &msg_id, &config,
-                                "failure",
+                                job,
+                                &backend,
+                                RetryContext {
+                                    queue: &queue,
+                                    group: &group,
+                                    dlq_name: &dlq_name,
+                                    msg_id: &msg_id,
+                                    config: &config,
+                                    reason: "failure",
+                                },
                             )
                             .await;
                         }
@@ -229,8 +251,16 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
 
                             // Handle timeout as a failure - use the retry logic
                             let _ = Self::handle_job_retry(
-                                job, &backend, &queue, &group, &dlq_name, &msg_id, &config,
-                                "timeout",
+                                job,
+                                &backend,
+                                RetryContext {
+                                    queue: &queue,
+                                    group: &group,
+                                    dlq_name: &dlq_name,
+                                    msg_id: &msg_id,
+                                    config: &config,
+                                    reason: "timeout",
+                                },
                             )
                             .await;
                         }
@@ -245,6 +275,7 @@ impl<B: QueueBackend + Clone + 'static> Worker<B> {
                         );
                     }
                 });
+                drop(join_handle);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -310,6 +341,28 @@ mod tests {
 
         async fn move_to_dlq(&self, _dlq: &str, _job: Job) -> Result<()> {
             Ok(())
+        }
+
+        async fn add_repeatable(
+            &self,
+            _queue: &str,
+            _job: Job,
+            _cron: &str,
+            _timezone: Option<&str>,
+        ) -> Result<String> {
+            Ok("test_repeat_key".to_string())
+        }
+
+        async fn remove_repeatable(&self, _queue: &str, _repeat_key: &str) -> Result<bool> {
+            Ok(true)
+        }
+
+        async fn transfer_repeatable_jobs(&self, _queue: &str) -> Result<usize> {
+            Ok(0)
+        }
+
+        async fn remove_delayed_job(&self, _queue: &str, _job_id: &str) -> Result<bool> {
+            Ok(true)
         }
     }
 

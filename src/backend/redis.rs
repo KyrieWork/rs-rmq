@@ -2,9 +2,12 @@ use std::time::Duration;
 
 use crate::QueueConfig;
 use crate::backend::QueueBackend;
-use crate::core::error::Result;
+use crate::core::error::{QueueError, Result};
 use crate::job::Job;
 use async_trait::async_trait;
+use chrono_tz::Tz;
+use cron::Schedule;
+use std::str::FromStr;
 use tracing;
 
 #[derive(Clone)]
@@ -29,76 +32,109 @@ impl RedisBackend {
         match value {
             redis::Value::Array(values) if !values.is_empty() => {
                 // 格式: [[stream_name, [[msg_id, [field, value, ...]]]]]
-                if let redis::Value::Array(streams) = &values[0] {
-                    if streams.len() >= 2 {
-                        if let redis::Value::Array(entries) = &streams[1] {
-                            if !entries.is_empty() {
-                                if let redis::Value::Array(msg) = &entries[0] {
-                                    let msg_id = match &msg[0] {
-                                        redis::Value::BulkString(b) => {
-                                            String::from_utf8_lossy(b).to_string()
-                                        }
-                                        _ => return Ok(None),
-                                    };
+                if let redis::Value::Array(streams) = &values[0]
+                    && streams.len() >= 2
+                    && let redis::Value::Array(entries) = &streams[1]
+                    && !entries.is_empty()
+                    && let redis::Value::Array(msg) = &entries[0]
+                {
+                    let msg_id = match &msg[0] {
+                        redis::Value::BulkString(b) => String::from_utf8_lossy(b).to_string(),
+                        _ => return Ok(None),
+                    };
 
-                                    let mut id = None;
-                                    let mut payload = None;
-                                    let mut attempts: u32 = 0;
-                                    let mut timeout_str = None;
+                    let mut id = None;
+                    let mut payload = None;
+                    let mut attempts: u32 = 0;
+                    let mut timeout_str = None;
 
-                                    if let redis::Value::Array(fields) = &msg[1] {
-                                        let iter = fields.chunks(2);
-                                        for chunk in iter {
-                                            if let [
-                                                redis::Value::BulkString(field),
-                                                redis::Value::BulkString(val),
-                                            ] = chunk
-                                            {
-                                                let field_str = String::from_utf8_lossy(field);
-                                                let val_str = String::from_utf8_lossy(val);
+                    if let redis::Value::Array(fields) = &msg[1] {
+                        let iter = fields.chunks(2);
+                        for chunk in iter {
+                            if let [
+                                redis::Value::BulkString(field),
+                                redis::Value::BulkString(val),
+                            ] = chunk
+                            {
+                                let field_str = String::from_utf8_lossy(field);
+                                let val_str = String::from_utf8_lossy(val);
 
-                                                if field_str == "id" {
-                                                    id = Some(val_str.to_string());
-                                                } else if field_str == "payload" {
-                                                    payload = Some(val_str.to_string());
-                                                } else if field_str == "attempts" {
-                                                    attempts = val_str.parse::<u32>().unwrap_or(0);
-                                                } else if field_str == "timeout" {
-                                                    timeout_str = Some(val_str.to_string());
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    if let (Some(id), Some(payload)) = (id, payload) {
-                                        let json_val: serde_json::Value =
-                                            serde_json::from_str(&payload)?;
-
-                                        // Parse timeout from Redis field
-                                        let timeout = match timeout_str {
-                                            Some(ref ts) if ts != "null" => {
-                                                ts.parse::<u64>().ok().map(Duration::from_millis)
-                                            }
-                                            _ => None,
-                                        };
-
-                                        let job = Job {
-                                            id,
-                                            payload: json_val,
-                                            attempts,
-                                            timeout,
-                                        };
-                                        return Ok(Some((msg_id, job)));
-                                    }
+                                if field_str == "id" {
+                                    id = Some(val_str.to_string());
+                                } else if field_str == "payload" {
+                                    payload = Some(val_str.to_string());
+                                } else if field_str == "attempts" {
+                                    attempts = val_str.parse::<u32>().unwrap_or(0);
+                                } else if field_str == "timeout" {
+                                    timeout_str = Some(val_str.to_string());
                                 }
                             }
                         }
+                    }
+
+                    if let (Some(id), Some(payload)) = (id, payload) {
+                        let json_val: serde_json::Value = serde_json::from_str(&payload)?;
+
+                        // Parse timeout from Redis field
+                        let timeout = match timeout_str {
+                            Some(ref ts) if ts != "null" => {
+                                ts.parse::<u64>().ok().map(Duration::from_millis)
+                            }
+                            _ => None,
+                        };
+
+                        let job = Job {
+                            id,
+                            payload: json_val,
+                            attempts,
+                            timeout,
+                        };
+                        return Ok(Some((msg_id, job)));
                     }
                 }
                 Ok(None)
             }
             _ => Ok(None),
         }
+    }
+
+    // Precise time zone-aware cron time calculation
+    fn calculate_next_cron_time(
+        &self,
+        cron_expr: &str,
+        timezone: Option<&str>,
+    ) -> Result<chrono::DateTime<chrono::Utc>> {
+        let schedule = Schedule::from_str(cron_expr)
+            .map_err(|e| QueueError::Other(format!("Invalid cron expression: {}", e)))?;
+
+        // Time zone analysis
+        let tz: Tz = match timezone {
+            Some(tz_str) => tz_str
+                .parse()
+                .map_err(|e| QueueError::Other(format!("Invalid timezone '{}': {}", tz_str, e)))?,
+            None => chrono_tz::UTC,
+        };
+
+        // Calculate the next execution time (in the target time zone)
+        let next_in_tz = schedule
+            .upcoming(tz)
+            .take(1)
+            .next()
+            .ok_or_else(|| QueueError::Other("No next execution time found".to_string()))?;
+
+        // Convert back to UTC for storage
+        Ok(next_in_tz.with_timezone(&chrono::Utc))
+    }
+
+    // Retrieve duplicate task template
+    async fn get_repeat_template(&self, queue: &str, repeat_key: &str) -> Result<Option<String>> {
+        let mut conn = self.get_connection().await?;
+        let template: Option<String> = redis::cmd("HGET")
+            .arg(format!("repeat:{}", queue))
+            .arg(repeat_key)
+            .query_async(&mut conn)
+            .await?;
+        Ok(template)
     }
 }
 
@@ -273,10 +309,10 @@ impl QueueBackend for RedisBackend {
             .await;
 
         // If the error contains "BUSYGROUP", it means the group already exists, so we ignore it
-        if let Err(e) = res {
-            if !e.to_string().contains("BUSYGROUP") {
-                return Err(e.into());
-            }
+        if let Err(e) = res
+            && !e.to_string().contains("BUSYGROUP")
+        {
+            return Err(e.into());
         }
         Ok(())
     }
@@ -305,6 +341,211 @@ impl QueueBackend for RedisBackend {
             .await?;
 
         Ok(())
+    }
+
+    async fn add_repeatable(
+        &self,
+        queue: &str,
+        job: Job,
+        cron: &str,
+        timezone: Option<&str>,
+    ) -> Result<String> {
+        let repeat_key = uuid::Uuid::new_v4().simple().to_string();
+        let mut conn = self.get_connection().await?;
+
+        let next_time = self.calculate_next_cron_time(cron, timezone)?;
+
+        let lua_script = r#"
+            redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+            redis.call('ZADD', KEYS[2], ARGV[3], ARGV[1])
+            return ARGV[1]
+        "#;
+
+        let template_data = serde_json::json!({
+            "job": job,
+            "cron": cron,
+            "timezone": timezone
+        });
+
+        let repeat_key: String = redis::cmd("EVAL")
+            .arg(lua_script)
+            .arg(2)
+            .arg(format!("repeat:{}", queue))
+            .arg(format!("repeat_schedule:{}", queue))
+            .arg(&repeat_key)
+            .arg(serde_json::to_string(&template_data)?)
+            .arg(next_time.timestamp())
+            .query_async(&mut conn)
+            .await?;
+
+        tracing::info!(
+            repeat_key = %repeat_key,
+            cron = %cron,
+            timezone = ?timezone,
+            next_execution = %next_time.format("%Y-%m-%d %H:%M:%S UTC"),
+            "➕ Added repeatable job"
+        );
+
+        Ok(repeat_key)
+    }
+
+    async fn remove_repeatable(&self, queue: &str, repeat_key: &str) -> Result<bool> {
+        let mut conn = self.get_connection().await?;
+
+        let lua_script = r#"
+            local template_key = KEYS[1]
+            local schedule_key = KEYS[2]
+            local repeat_key = ARGV[1]
+            
+            -- Remove template
+            local template_removed = redis.call('HDEL', template_key, repeat_key)
+            -- Remove schedule
+            local schedule_removed = redis.call('ZREM', schedule_key, repeat_key)
+            
+            return template_removed
+        "#;
+
+        let removed: i32 = redis::cmd("EVAL")
+            .arg(lua_script)
+            .arg(2)
+            .arg(format!("repeat:{}", queue))
+            .arg(format!("repeat_schedule:{}", queue))
+            .arg(repeat_key)
+            .query_async(&mut conn)
+            .await?;
+
+        let success = removed > 0;
+        if success {
+            tracing::info!(
+                repeat_key = %repeat_key,
+                queue = %queue,
+                "🗑️ Removed repeatable job"
+            );
+        }
+
+        Ok(success)
+    }
+
+    async fn transfer_repeatable_jobs(&self, queue: &str) -> Result<usize> {
+        let mut conn = self.get_connection().await?;
+        let now = chrono::Utc::now().timestamp();
+
+        // Get due tasks and generate instances
+        let lua_script = r#"
+            local schedule_key = KEYS[1]
+            local template_key = KEYS[2] 
+            local delayed_key = KEYS[3]
+            local now = tonumber(ARGV[1])
+            
+            local due_keys = redis.call('ZRANGEBYSCORE', schedule_key, '-inf', now, 'LIMIT', 0, 50)
+            local count = 0
+            
+            for _, repeat_key in ipairs(due_keys) do
+                local template_json = redis.call('HGET', template_key, repeat_key)
+                if template_json then
+                    local template = cjson.decode(template_json)
+                    local job = template.job
+                    job.id = 'repeat_' .. repeat_key .. '_' .. now
+                    
+                    -- Add to delayed task queue (immediately execute)
+                    redis.call('ZADD', delayed_key, now, cjson.encode(job))
+                    count = count + 1
+                end
+            end
+            
+            -- Clean up processed schedule items
+            if #due_keys > 0 then
+                redis.call('ZREMRANGEBYSCORE', schedule_key, '-inf', now)
+            end
+            
+            return {count, due_keys}
+        "#;
+
+        let result: (usize, Vec<String>) = redis::cmd("EVAL")
+            .arg(lua_script)
+            .arg(3)
+            .arg(format!("repeat_schedule:{}", queue))
+            .arg(format!("repeat:{}", queue))
+            .arg(format!("delayed:{}", queue))
+            .arg(now)
+            .query_async(&mut conn)
+            .await?;
+
+        let (count, due_keys) = result;
+
+        // Reschedule the next execution for each executed repeatable task (consider time zone)
+        for repeat_key in due_keys {
+            if let Ok(Some(template_json)) = self.get_repeat_template(queue, &repeat_key).await
+                && let Ok(template) = serde_json::from_str::<serde_json::Value>(&template_json)
+                && let (Some(cron), timezone) =
+                    (template["cron"].as_str(), template["timezone"].as_str())
+                && let Ok(next_time) = self.calculate_next_cron_time(cron, timezone)
+            {
+                let _: () = redis::cmd("ZADD")
+                    .arg(format!("repeat_schedule:{}", queue))
+                    .arg(next_time.timestamp())
+                    .arg(&repeat_key)
+                    .query_async(&mut conn)
+                    .await?;
+
+                tracing::debug!(
+                    repeat_key = %repeat_key,
+                    next_execution = %next_time.format("%Y-%m-%d %H:%M:%S UTC"),
+                    timezone = ?timezone,
+                    "⏰ Rescheduled repeatable job"
+                );
+            }
+        }
+
+        if count > 0 {
+            tracing::info!(
+                generated = count,
+                queue = %queue,
+                "🔄 Generated repeatable job instances"
+            );
+        }
+
+        Ok(count)
+    }
+
+    async fn remove_delayed_job(&self, queue: &str, job_id: &str) -> Result<bool> {
+        let mut conn = self.get_connection().await?;
+        let delayed_key = format!("delayed:{}", queue);
+
+        // Lua script: find and remove delayed task by job_id
+        let lua_script = r#"
+            local delayed_key = KEYS[1]
+            local target_job_id = ARGV[1]
+            local jobs = redis.call('ZRANGE', delayed_key, 0, -1)
+            
+            for i, job_data in ipairs(jobs) do
+                local job = cjson.decode(job_data)
+                if job.id == target_job_id then
+                    redis.call('ZREM', delayed_key, job_data)
+                    return 1
+                end
+            end
+            return 0
+        "#;
+
+        let removed: i32 = redis::cmd("EVAL")
+            .arg(lua_script)
+            .arg(1)
+            .arg(&delayed_key)
+            .arg(job_id)
+            .query_async(&mut conn)
+            .await?;
+
+        let success = removed > 0;
+        if success {
+            tracing::info!(
+                job_id = %job_id,
+                queue = %queue,
+                "🗑️ Removed delayed job"
+            );
+        }
+
+        Ok(success)
     }
 }
 
@@ -399,7 +640,7 @@ mod tests {
 
     #[test]
     fn test_parse_job_missing_required_fields() {
-        // Missing 'id' field
+        // Missing 'id' field.
         let redis_response = RedisValue::Array(vec![RedisValue::Array(vec![
             RedisValue::BulkString(b"test-queue".to_vec()),
             RedisValue::Array(vec![RedisValue::Array(vec![

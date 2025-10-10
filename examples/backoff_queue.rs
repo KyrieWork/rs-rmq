@@ -1,11 +1,9 @@
 use rs_rmq::{
     Job, Queue, Worker, WorkerConfig, backend::redis::RedisBackend, backoff::Backoff,
-    scheduler::DelayedJobScheduler,
+    scheduler::JobScheduler,
 };
 use serde_json::json;
 use std::time::Duration;
-use tracing;
-use tracing_subscriber;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -20,8 +18,7 @@ async fn main() -> anyhow::Result<()> {
         ))
         .await?;
 
-    let scheduler =
-        DelayedJobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
+    let scheduler = JobScheduler::new(redis_backend.clone(), queue_name, Duration::from_secs(1));
     tokio::spawn(async move {
         scheduler.run().await.unwrap();
     });
